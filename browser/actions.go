@@ -2,10 +2,12 @@ package browser
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +48,13 @@ func (p *Page) begin(ctx context.Context, env policy.Env, a action) (stop *Outco
 	if dlg != nil && a.tool != "browser_dialog" {
 		return &Outcome{Text: ErrDialog.Error() + fmt.Sprintf(" (%s: %q)", dlg.Type, policy.ShortPageText(dlg.Message, 200)), Summary: "A dialog is open", Refused: true}
 	}
-	// The user using the page since the agent's last step hands it back.
+	// The user using the page since the agent's last step takes it over:
+	// nothing more is done until they give it back on a card.
 	// (With a dialog open the page's scripts are paused: nothing to read.)
-	if !lastEnd.IsZero() && dlg == nil {
+	p.mu.Lock()
+	took := p.tookOver
+	p.mu.Unlock()
+	if !took && !lastEnd.IsZero() && dlg == nil {
 		var st struct {
 			Input float64 `json:"input"`
 		}
@@ -57,13 +63,17 @@ func (p *Page) begin(ctx context.Context, env policy.Env, a action) (stop *Outco
 			if at.After(lastEnd.Add(300 * time.Millisecond)) {
 				p.mu.Lock()
 				p.actEnd = time.Now()
+				p.tookOver = true
 				p.mu.Unlock()
+				took = true
 				if p.o.OnUserActivity != nil {
 					p.o.OnUserActivity()
 				}
-				return &Outcome{Text: "The user used the page themselves since your last step, so nothing was done. Take a new snapshot and check with the user before doing more.", Summary: "Paused: you used the page", Refused: true}
 			}
 		}
+	}
+	if took {
+		return p.takenOver(ctx, env)
 	}
 	env.Log(policy.Event{Time: time.Now(), Phase: "intent", Tool: a.tool, Action: a.verb, Class: a.class.String(), Origin: a.origin, Target: a.target})
 	p.mu.Lock()
@@ -80,6 +90,44 @@ func (p *Page) begin(ctx context.Context, env policy.Env, a action) (stop *Outco
 	p.blocked, p.pending, p.cannotAsk = nil, nil, ""
 	p.mu.Unlock()
 	return nil
+}
+
+// takenOver asks the user to give the browser back after they used it
+// themselves. The step that was asked for isn't done: once they're done,
+// the agent gets the page as it is now and chooses again.
+func (p *Page) takenOver(ctx context.Context, env policy.Env) *Outcome {
+	p.mu.Lock()
+	n := p.takeovers
+	p.mu.Unlock()
+	ask := policy.Ask{Kind: policy.KindHandOver, Key: policy.MakeKey(policy.KindHandOver, "took-over", strconv.Itoa(n)), Origin: p.Origin(), URL: p.URL(),
+		Title:   "You're using the browser, so " + p.o.AgentName + " stopped. Select I'm done when it should carry on.",
+		Options: []policy.Option{policy.OptDone, policy.OptDeny}}
+	a, err := env.Ask(ctx, ask)
+	switch {
+	case err == nil && (a == policy.Done || a == policy.Allow):
+		p.mu.Lock()
+		p.tookOver = false
+		p.takeovers++
+		p.actEnd = time.Now()
+		p.mu.Unlock()
+		p.Forget()
+		snap, serr := p.Snapshot(ctx, SnapOptions{})
+		if serr != nil {
+			return &Outcome{Text: "The user gave the browser back. Your last step wasn't done; take a new snapshot before choosing again.", Summary: "You gave the browser back", Refused: true}
+		}
+		return &Outcome{Text: "The user used the browser and gave it back. Your last step wasn't done. The page now:\n" + snap.Text, Summary: "You gave the browser back", Refused: true}
+	case err == nil && a == policy.Pending:
+		return &Outcome{Text: "The user is using the browser themselves, so nothing was done. Wait: when they give it back, call the same tool again with the same arguments.", Summary: "You have the browser", Pending: &ask}
+	case err == nil && a == policy.CannotAsk:
+		p.mu.Lock()
+		p.tookOver = false
+		p.mu.Unlock()
+		return &Outcome{Text: "The user used the page themselves since your last step, so nothing was done. Take a new snapshot and check with the user before doing more.", Summary: "Paused: you used the page", Refused: true}
+	}
+	p.mu.Lock()
+	p.tookOver = false
+	p.mu.Unlock()
+	return &Outcome{Text: "The user stopped you in the browser. Don't go on there; say so in the answer.", Summary: "You stopped the browser", Refused: true}
 }
 
 // finish settles the page and writes the outcome.
@@ -1053,6 +1101,26 @@ func (p *Page) input(ctx context.Context, method string, params any) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// PrintPDF prints the page as the browser's own Save as PDF does, with
+// background colors and pictures and without the browser's header and
+// footer lines. It reads the page, so it needs no OK of its own.
+func (p *Page) PrintPDF(ctx context.Context) ([]byte, error) {
+	if p.Dialog() != nil {
+		return nil, ErrDialog
+	}
+	if _, g := p.grant(p.URL()); g == policy.GrantDenied {
+		return nil, errors.New("the assistant may not use this site")
+	}
+	var r struct {
+		Data string `json:"data"`
+	}
+	err := cdp.Do(ctx, p.t, "Page.printToPDF", map[string]any{"printBackground": true, "displayHeaderFooter": false, "preferCSSPageSize": true, "transferMode": "ReturnAsBase64"}, &r)
+	if err != nil {
+		return nil, fmt.Errorf("the page couldn't be printed to PDF (%w)", err)
+	}
+	return base64.StdEncoding.DecodeString(r.Data)
 }
 
 // Forget drops refs and the last snapshot (after the user used the page).

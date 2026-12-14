@@ -119,9 +119,20 @@ Fable reviewed the first design. These changes came from that review:
 - The tool list was cut to 9 for the pane.
 - The WebSocket transport, upload and page scripts were cut.
 
+## Taking over and handing back
+
+The user can always use the window. If they do while the agent is working, the agent's next step does nothing and asks, on a hand-over card, for the browser back ("You're using the browser, so Quartermaster stopped"). When they answer I'm done, the step that was asked for still isn't done: the agent gets a fresh snapshot and chooses again. The same holds for `browser_hand_over`. While either card is out (`Session.Status().Handing`), a window a page opens is a real window of its own (WebView2's default pop-up, with `window.opener`), so a sign-in pop-up can report back; otherwise new windows open in the pane.
+
+## Files (v0.2.0)
+
+`browser_save` is offered when the host gives a `DownloadDir`.
+- **pdf:** `Page.printToPDF` with backgrounds and without header and footer lines. With `expect`, it first waits up to 15 s for those words, so a report still loading isn't saved.
+- **download:** the pane answers WebView2's `DownloadStarting` itself: a kind in `Downloads` from a site the rules don't refuse (a `blob:` address by its page's origin, a `data:` one by the page's) gets a random name in `DownloadDir` and no download box; anything else is canceled. The outside browser uses `Page.setDownloadBehavior` and `Page.downloadProgress`, and a file of another kind is deleted when it lands. `browser_save` waits up to 30 s for the latest download to finish, hands its bytes to the host and deletes it. The click that started it says so.
+
+The host checks the file (Quartermaster: its kind, its first bytes, macros, links to other files) and decides where it goes.
+
 ## Not in this version
 
 - Cross-site frames in the pane: WebView2's per-frame sessions need a newer interface, so they're left out and named.
-- Pop-up windows open in the same pane, so sign-ins that need `window.opener` may not finish there.
-- Downloads and uploads.
+- Uploads.
 - Vision-only clicking at coordinates.

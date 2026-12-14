@@ -517,13 +517,32 @@ func TestUserActivityPauses(t *testing.T) {
 	r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": 600, "y": 600, "button": "left", "clickCount": 1})
 	time.Sleep(100 * time.Millisecond)
 	s := r.snap(SnapOptions{})
-	o, _ := r.page.Click(r.ctx, r.env(), refOf(t, s, `button "Under the banner"`), false)
-	if !o.Refused || !strings.Contains(o.Text, "user used the page") {
-		t.Errorf("didn't pause: %s", o.Text)
+	ref := refOf(t, s, `button "Under the banner"`)
+	o, _ := r.page.Click(r.ctx, r.env(), ref, false)
+	if o.Pending == nil || o.Pending.Kind != policy.KindHandOver || !strings.Contains(o.Text, "using the browser") {
+		t.Fatalf("didn't hand the page to the user: %+v", o)
 	}
-	o, _ = r.page.Click(r.ctx, r.env(), refOf(t, s, `button "Under the banner"`), false)
-	if strings.Contains(o.Text, "user used the page") {
-		t.Errorf("didn't resume: %s", o.Text)
+	// Run again before the user answers: the same card, nothing done.
+	o2, _ := r.page.Click(r.ctx, r.env(), ref, false)
+	if o2.Pending == nil || o2.Pending.Key != o.Pending.Key {
+		t.Fatalf("the rerun asked something else: %+v", o2)
+	}
+	// They give it back: a fresh page, the step not done.
+	r.gate.answer = func(a policy.Ask) policy.Answer {
+		if a.Key == o.Pending.Key {
+			return policy.Done
+		}
+		return policy.Pending
+	}
+	o3, _ := r.page.Click(r.ctx, r.env(), ref, false)
+	if !o3.Refused || !strings.Contains(o3.Text, "gave it back") || !strings.Contains(o3.Text, "Under the banner") {
+		t.Fatalf("after giving it back: %+v", o3)
+	}
+	r.gate.answer = nil
+	s = r.snap(SnapOptions{})
+	o4, _ := r.page.Click(r.ctx, r.env(), refOf(t, s, `button "Under the banner"`), false)
+	if o4.Pending != nil && o4.Pending.Kind == policy.KindHandOver {
+		t.Errorf("still handed over: %s", o4.Text)
 	}
 }
 

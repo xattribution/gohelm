@@ -50,6 +50,9 @@ type Result struct {
 	Pending *policy.Ask
 	// Refused means it wasn't done; Text says why.
 	Refused bool
+	// File is a file for the host to keep (browser_save): it checks it,
+	// saves it where it saves files, and tells the model where it went.
+	File *File
 }
 
 // Args are a call's arguments as the model sent them.
@@ -110,6 +113,9 @@ func fromDesk(o desktop.Outcome) Result {
 // Tools are the session's tools for its profile.
 func (s *Session) Tools() []Tool {
 	tools := []Tool{s.toolGo(), s.toolSnapshot(), s.toolRead(), s.toolClick(), s.toolFill(), s.toolPress(), s.toolDialog(), s.toolHandOver()}
+	if s.cfg.DownloadDir != "" {
+		tools = append(tools, s.toolSave())
+	}
 	if s.cfg.Vision {
 		tools = append(tools, s.toolScreenshot())
 	}
@@ -134,7 +140,22 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 	}
 	s.status(s.cfg.WorkingStatus)
 	defer s.status("")
-	return fn(pg)
+	before := s.downloadCount()
+	res, err := fn(pg)
+	if err == nil {
+		res.Text += s.downloadNotes(before)
+		// A hand-over card puts the user in charge of the browser until
+		// they answer it: the window comes to the front for them.
+		handing := res.Pending != nil && res.Pending.Kind == policy.KindHandOver
+		s.mu.Lock()
+		was := s.handing
+		s.handing = handing
+		s.mu.Unlock()
+		if handing && !was {
+			s.ShowBrowser()
+		}
+	}
+	return res, err
 }
 
 const refDesc = "An element's ref from the latest snapshot, such as e12."
@@ -419,7 +440,7 @@ func (s *Session) toolTabs() Tool {
 					if err != nil {
 						return Result{}, err
 					}
-					pg, err := browser.Attach(ctx, tr, s.bopts())
+					pg, err := browser.Attach(ctx, tr, s.bopts(false))
 					if err != nil {
 						return Result{}, err
 					}

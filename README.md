@@ -33,7 +33,7 @@ gohelm gives an assistant a browser, and optionally other Windows programs, as t
 
 **Pane.** A browser window your program owns (Microsoft Edge WebView2), driven only through WebView2's own DevTools API. No debugging port opens, so an Edge policy that turns off remote debugging doesn't block it. The window has its own profile folder with Windows-account sign-in, password saving and autofill off.
 
-Pane tools: `browser_go`, `browser_snapshot`, `browser_read`, `browser_click`, `browser_fill`, `browser_press`, `browser_dialog`, `browser_hand_over`, and `browser_screenshot` when `Vision` is on.
+Pane tools: `browser_go`, `browser_snapshot`, `browser_read`, `browser_click`, `browser_fill`, `browser_press`, `browser_dialog`, `browser_hand_over`, `browser_save` when the host gives a `DownloadDir`, and `browser_screenshot` when `Vision` is on.
 
 **Full.** The pane, plus:
 - An outside Edge or Chrome that gohelm starts with its own profile, over a pipe (no port).
@@ -65,7 +65,9 @@ A ref stays the same while its element is on the page. After an action, the resu
 - **Secrets.** Passwords, PINs, one-time codes, card numbers and ID numbers are never typed. The agent hands those to the user with `browser_hand_over`.
 - **Certificates (CAC).** When the page's own site asks for the user's certificate, the host's check decides whether it may ask. If yes, WebView2 shows its own picker and Windows its own PIN prompt. gohelm never chooses a certificate and never sees a PIN.
 - **Hidden text.** Text styled to be invisible and frames from other sites are left out of what the model sees. Text that seems to give instructions to an assistant is flagged as data. Both are hints, never a guarantee.
-- **Refused outright.** Downloads, file uploads, permission prompts and new windows (pop-ups open in the same window after the same checks).
+- **Taking over.** When the user uses the page themselves, the agent's next step stops at a hand-over card and does nothing until they give the browser back. While a hand-over card is out, a window a site opens (a sign-in pop-up) opens as its own window, so it can report back to the page that opened it.
+- **Files.** With a `DownloadDir`, `browser_save` prints the page to a PDF (with backgrounds, without the browser's header and footer, after waiting for words the finished page shows), or hands over a download the site's own Download or Export gave. Only the kinds of file in `Downloads`, from sites the rules don't refuse, up to `MaxDownload` (32 MiB by default) are kept; the host checks the file and decides where it goes.
+- **Refused outright.** Other downloads, file uploads, permission prompts, and new windows while the agent works (they open in the same window after the same checks).
 - **Desktop.** Only programs on the rules' list. The host's own windows, Windows Security, User Account Control, credential and smart card prompts are always off limits. Actions use UI Automation patterns, and fall back to mouse and keyboard only when the rules allow it and the program is in front.
 - **Audit.** Every action calls your Auditor before and after. Typed text is never in an audit event.
 - **One user at a time.** A session follows one owner (a chat) at a time.
@@ -78,4 +80,4 @@ A ref stays the same while its element is on the page. After an action, the resu
 ## More
 
 - `docs/design.md`: how it's built and why.
-- `integration/quartermaster/`: how it plugs into Quartermaster, with a ready patch.
+- Quartermaster uses it for its browser (`browsertools.go` there).

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -37,6 +38,7 @@ var (
 	pDefWindowProc   = user32.NewProc("DefWindowProcW")
 	pDestroyWindow   = user32.NewProc("DestroyWindow")
 	pShowWindow      = user32.NewProc("ShowWindow")
+	pSetForeground   = user32.NewProc("SetForegroundWindow")
 	pIsIconic        = user32.NewProc("IsIconic")
 	pGetClientRect   = user32.NewProc("GetClientRect")
 	pPostMessage     = user32.NewProc("PostMessageW")
@@ -111,6 +113,11 @@ func Available() bool {
 
 // ---- COM ----
 
+// Callers pass the addresses of out parameters as uintptr: keep what they
+// point to on the heap and alive until the call returns, even if the
+// goroutine's stack moves first.
+//
+//go:uintptrescapes
 func comCall(obj unsafe.Pointer, slot int, args ...uintptr) uintptr {
 	vtbl := *(*unsafe.Pointer)(obj)
 	fn := *(*uintptr)(unsafe.Add(vtbl, uintptr(slot)*unsafe.Sizeof(uintptr(0))))
@@ -203,7 +210,16 @@ const (
 	nwGetURI        = 3
 	nwPutHandled    = 6
 	permPutState    = 7
+	dlGetOperation  = 3 // ICoreWebView2DownloadStartingEventArgs
 	dlPutCancel     = 5
+	dlGetPath       = 6
+	dlPutPath       = 7
+	dlPutHandled    = 9
+	opGetURI        = 9 // ICoreWebView2DownloadOperation
+	opGetTotal      = 12
+	opGetReceived   = 13
+	opGetState      = 16
+	opCancel        = 18
 	certGetHost     = 3
 	certGetPort     = 4
 	certPutCancel   = 11
@@ -312,6 +328,7 @@ type Window struct {
 	once    sync.Once
 	status  string
 	title   string
+	dls     map[string]unsafe.Pointer // the window thread's: downloads being saved, by path
 }
 
 const wmRun = 0x8000 + 7 // WM_APP + 7
@@ -527,10 +544,15 @@ func (w *Window) setup(ctrl unsafe.Pointer) {
 		var p *uint16
 		comCall(ap, nwGetURI, uintptr(unsafe.Pointer(&p)))
 		u := coString(p)
-		comCall(ap, nwPutHandled, 1) // never a second window
-		if w.allowNav(u, true, false) {
-			w.navigate(u)
+		if !w.allowNav(u, true, false) {
+			comCall(ap, nwPutHandled, 1)
+			return 0
 		}
+		if w.o.Popups != nil && w.o.Popups() {
+			return 0 // the user has the browser: WebView2 opens it as its own window, with its opener
+		}
+		comCall(ap, nwPutHandled, 1) // never a second window while the agent works
+		w.navigate(u)
 		return 0
 	})
 	add(wvAddPermission, iidPermission, func(_ uintptr, args unsafe.Pointer) uintptr {
@@ -543,10 +565,7 @@ func (w *Window) setup(ctrl unsafe.Pointer) {
 	})
 	var wv4, wv5 unsafe.Pointer
 	if comCall(wv, 0, uintptr(unsafe.Pointer(&iidWebView4)), uintptr(unsafe.Pointer(&wv4))) == 0 && wv4 != nil {
-		h := newObj(&vtHandler, iidDownload, func(_ uintptr, args unsafe.Pointer) uintptr {
-			comCall(args, dlPutCancel, 1) // downloads are refused in this version
-			return 0
-		})
+		h := newObj(&vtHandler, iidDownload, w.onDownload)
 		comCall(wv4, wv4AddDownloadStarting, h.ptr(), uintptr(unsafe.Pointer(&token)))
 		comRel(h)
 		comRelease(wv4)
@@ -564,6 +583,78 @@ func (w *Window) setup(ctrl unsafe.Pointer) {
 	case w.ready <- nil:
 	default:
 	}
+}
+
+// onDownload asks the host where a download goes, if anywhere, and saves
+// it there without WebView2's own download box. The operation is kept so
+// DownloadState can say when it's done.
+func (w *Window) onDownload(_ uintptr, args unsafe.Pointer) uintptr {
+	var op unsafe.Pointer
+	comCall(args, dlGetOperation, uintptr(unsafe.Pointer(&op)))
+	var p *uint16
+	comCall(args, dlGetPath, uintptr(unsafe.Pointer(&p)))
+	name := filepath.Base(coString(p))
+	path := ""
+	if op != nil && w.o.Download != nil {
+		var up *uint16
+		comCall(op, opGetURI, uintptr(unsafe.Pointer(&up)))
+		var total int64
+		comCall(op, opGetTotal, uintptr(unsafe.Pointer(&total)))
+		path = w.o.Download(coString(up), name, total)
+	}
+	comCall(args, dlPutHandled, 1) // no download box
+	wpath, _ := windows.UTF16PtrFromString(path)
+	if path == "" || wpath == nil || comCall(args, dlPutPath, uintptr(unsafe.Pointer(wpath))) != 0 {
+		comCall(args, dlPutCancel, 1)
+		if op != nil {
+			comRelease(op)
+		}
+		return 0
+	}
+	if w.dls == nil {
+		w.dls = map[string]unsafe.Pointer{}
+	}
+	w.dls[path] = op // keeps the reference get_DownloadOperation gave
+	return 0
+}
+
+// DownloadState says how the download saving to path stands:
+// "inProgress", "interrupted", "completed" or "canceled" (unknown), and
+// how much has arrived.
+func (w *Window) DownloadState(path string) (string, int64) {
+	out := make(chan [2]int64, 1)
+	if !w.post(func() {
+		op := w.dls[path]
+		if op == nil {
+			out <- [2]int64{-1, 0}
+			return
+		}
+		var state int32
+		var got int64
+		comCall(op, opGetState, uintptr(unsafe.Pointer(&state)))
+		comCall(op, opGetReceived, uintptr(unsafe.Pointer(&got)))
+		if state != 0 { // done one way or the other: let it go
+			comRelease(op)
+			delete(w.dls, path)
+		}
+		out <- [2]int64{int64(state), got}
+	}) {
+		return "canceled", 0
+	}
+	select {
+	case r := <-out:
+		switch r[0] {
+		case 0:
+			return "inProgress", r[1]
+		case 1:
+			return "interrupted", r[1]
+		case 2:
+			return "completed", r[1]
+		}
+	case <-w.done:
+	case <-time.After(3 * time.Second):
+	}
+	return "canceled", 0
 }
 
 func (w *Window) allowNav(u string, top, user bool) bool {
@@ -745,6 +836,19 @@ func (w *Window) Show() {
 		pShowWindow.Call(w.hwnd, 4) // SW_SHOWNOACTIVATE (restores a minimized window)
 		if w.ctrl != nil {
 			comCall(w.ctrl, ctrlPutIsVisible, 1)
+		}
+	})
+}
+
+// Focus brings the window to the front and gives it the keyboard, when
+// the user is to use it (a hand-over).
+func (w *Window) Focus() {
+	w.post(func() {
+		pShowWindow.Call(w.hwnd, 9) // SW_RESTORE
+		pSetForeground.Call(w.hwnd)
+		if w.ctrl != nil {
+			comCall(w.ctrl, ctrlPutIsVisible, 1)
+			comCall(w.ctrl, ctrlMoveFocus, 0)
 		}
 	})
 }

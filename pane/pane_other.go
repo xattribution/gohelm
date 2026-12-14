@@ -19,6 +19,10 @@ func Available() bool { return false }
 
 func (w *Window) Transport() cdp.Transport { return nil }
 func (w *Window) Show()                    {}
-func (w *Window) SetStatus(string)         {}
-func (w *Window) Close() error             { return nil }
-func (w *Window) Done() <-chan struct{}    { c := make(chan struct{}); close(c); return c }
+func (w *Window) Focus()                   {}
+func (w *Window) DownloadState(string) (string, int64) {
+	return "canceled", 0
+}
+func (w *Window) SetStatus(string)      {}
+func (w *Window) Close() error          { return nil }
+func (w *Window) Done() <-chan struct{} { c := make(chan struct{}); close(c); return c }

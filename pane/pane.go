@@ -6,9 +6,10 @@
 //
 // The window has a profile folder of its own, apart from the host's own
 // WebView2 window and the user's Edge, with Windows-account sign-in off,
-// password saving and autofill off, downloads and permission prompts
-// refused, and pop-ups opened in the same window after the host checks
-// them. When a site asks for the user's certificate (CAC), the host
+// password saving and autofill off, and permission prompts refused.
+// Downloads are refused unless the host's Download check gives them a
+// path, and pop-ups open in the same window after the host checks them,
+// except while the host says the user has the browser (Popups). When a site asks for the user's certificate (CAC), the host
 // decides whether the site may ask; if yes, WebView2 shows its own picker
 // and Windows its own PIN prompt. gohelm never chooses a certificate and
 // never sees a PIN.
@@ -40,6 +41,16 @@ type Options struct {
 	// OnClosed is called once when the window closes (by the user or by
 	// Close).
 	OnClosed func()
+	// Download is asked when a page starts a download, with its address,
+	// the file name the site suggests and its size (-1 when unknown).
+	// Return the path to save it to, or "" to refuse it. It runs on the
+	// window's thread and must answer quickly. Nil refuses every download.
+	Download func(url, name string, size int64) string
+	// Popups says whether a page's new window may open as a window of its
+	// own, after the same navigation check: while the user has the
+	// browser, so a sign-in that reports back to the page that opened it
+	// can finish. Otherwise new windows open in this one.
+	Popups func() bool
 }
 
 // ErrUnsupported is returned where WebView2 isn't available.

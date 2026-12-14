@@ -86,6 +86,15 @@ type Config struct {
 	// AgentName names the agent on the user's cards ("Quartermaster").
 	// Default "the assistant".
 	AgentName string
+	// DownloadDir is where the browser's downloads wait until browser_save
+	// hands them to the host, which checks and keeps them. Setting it
+	// offers browser_save. Empty: no downloads and no browser_save.
+	DownloadDir string
+	// Downloads are the kinds of file a page may download, by extension
+	// (".pdf", ".docx", ".xlsx", ".csv"). Others are refused.
+	Downloads []string
+	// MaxDownload caps one download in bytes (default 32 MiB).
+	MaxDownload int64
 }
 
 // Session holds the browser and desktop state the tools share.
@@ -101,6 +110,20 @@ type Session struct {
 	cur   *tab // the outside browser's current tab
 	where string
 	desk  *desktop.Driver
+	dls   []*download
+	// handing: a hand-over card is out, so the user has the browser (a
+	// page's new window opens as a window of its own, so a sign-in that
+	// reports back to the page that opened it can finish).
+	handing bool
+}
+
+// download is one file a page downloaded, until browser_save takes it.
+type download struct {
+	id, name, path string
+	state          string // inProgress, completed, canceled, refused
+	size           int64
+	taken          bool
+	poll           func() (string, int64) // the pane's: asks WebView2
 }
 
 type tab struct {
@@ -167,8 +190,15 @@ func (s *Session) page(ctx context.Context, where string) (*browser.Page, error)
 	return s.panePage(ctx)
 }
 
-func (s *Session) bopts() browser.Options {
-	return browser.Options{Rules: &s.cfg.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName}
+func (s *Session) bopts(pane bool) browser.Options {
+	o := browser.Options{Rules: &s.cfg.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName}
+	if pane {
+		o.NativeDownloads = true // the pane's own handler decides (paneDownload)
+	} else if s.cfg.DownloadDir != "" && len(s.cfg.Downloads) > 0 {
+		o.DownloadDir = s.cfg.DownloadDir
+		o.OnDownload = s.pageDownload
+	}
+	return o
 }
 
 func (s *Session) panePage(ctx context.Context) (*browser.Page, error) {
@@ -196,7 +226,7 @@ func (s *Session) panePage(ctx context.Context) (*browser.Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := browser.Attach(ctx, h.Transport(), s.bopts())
+	p, err := browser.Attach(ctx, h.Transport(), s.bopts(true))
 	if err != nil {
 		h.Close()
 		return nil, err
@@ -220,6 +250,12 @@ func (s *Session) openPane(ctx context.Context) (PaneHandle, error) {
 			return s.cfg.Rules.Check(u).Verdict != policy.Refused
 		},
 		Certificate: s.certificateOK,
+		Download:    s.paneDownload,
+		Popups: func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.handing
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -299,7 +335,7 @@ func (s *Session) newTab(ctx context.Context, url string) (*browser.Page, error)
 	if err != nil {
 		return nil, err
 	}
-	p, err := browser.Attach(ctx, t, s.bopts())
+	p, err := browser.Attach(ctx, t, s.bopts(false))
 	if err != nil {
 		b.ClosePage(ctx, id)
 		return nil, err

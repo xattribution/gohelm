@@ -152,7 +152,8 @@ func paneChecks(ctx context.Context, dir string) {
 
 	// The session wiring, with gohelm opening the pane itself.
 	sess, err := gohelm.New(gohelm.Config{Profile: gohelm.Pane, PaneDir: filepath.Join(dir, "pane2"), PaneTitle: "gohelm session check",
-		Rules: policy.Rules{Allow: []string{"example.com"}}})
+		Rules:       policy.Rules{Allow: []string{"example.com", "httpbin.org"}},
+		DownloadDir: filepath.Join(dir, "downloads"), Downloads: []string{".pdf"}})
 	check(err == nil, "session", err)
 	tools := map[string]gohelm.Tool{}
 	for _, t := range sess.Tools() {
@@ -162,6 +163,14 @@ func paneChecks(ctx context.Context, dir string) {
 	check(err == nil && strings.Contains(r.Text, "Example Domain"), "browser_go through the session opens the pane", err, r.Text)
 	r, _ = tools["browser_read"].Run(ctx, env, gohelm.Args{})
 	check(strings.Contains(r.Text, "illustrative examples") || strings.Contains(r.Text, "documentation"), "browser_read", r.Text)
+	r, _ = tools["browser_save"].Run(ctx, env, gohelm.Args{"what": "pdf", "name": "Example", "expect": "Example Domain"})
+	check(r.File != nil && r.File.Name == "Example.pdf" && strings.HasPrefix(string(r.File.Data), "%PDF-"), "browser_save prints the page to a PDF", r.Text)
+	r, _ = tools["browser_go"].Run(ctx, env, gohelm.Args{"url": "https://httpbin.org/response-headers?Content-Type=application%2Fpdf&Content-Disposition=attachment%3B%20filename%3Dcheck.pdf"})
+	check(strings.Contains(r.Text, "A download started: check.pdf"), "a PDF download is kept for browser_save", r.Text)
+	r, _ = tools["browser_save"].Run(ctx, env, gohelm.Args{"what": "download"})
+	check(r.File != nil && r.File.Name == "check.pdf" && len(r.File.Data) > 0, "browser_save hands over the finished download", r.Text)
+	r, _ = tools["browser_go"].Run(ctx, env, gohelm.Args{"url": "https://httpbin.org/response-headers?Content-Type=application%2Foctet-stream&Content-Disposition=attachment%3B%20filename%3Dcheck.exe"})
+	check(strings.Contains(r.Text, "wasn't kept"), "a download of another kind is refused", r.Text)
 	sess.Close()
 	w.Close()
 	time.Sleep(300 * time.Millisecond)

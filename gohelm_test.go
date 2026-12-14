@@ -41,6 +41,10 @@ func TestToolSets(t *testing.T) {
 	if n := len(full.Tools()); n != 14 {
 		t.Errorf("full tools: %d", n)
 	}
+	saving, _ := New(Config{Profile: Pane, PaneDir: "/tmp/x", DownloadDir: "/tmp/dl"})
+	if tl := saving.Tools(); tl[len(tl)-1].Name != "browser_save" {
+		t.Errorf("a download folder doesn't offer browser_save: %v", tl[len(tl)-1].Name)
+	}
 	for _, tl := range full.Tools() {
 		if strings.HasPrefix(tl.Name, "browser_go") {
 			if _, ok := tl.Params["where"]; !ok {
@@ -80,6 +84,7 @@ func TestToolsEndToEnd(t *testing.T) {
 	defer site.Close()
 	dir := t.TempDir()
 	s, err := New(Config{Profile: Full, BrowserDir: filepath.Join(dir, "b"), BrowserHeadless: true, Vision: true,
+		DownloadDir: filepath.Join(dir, "dl"), Downloads: []string{".pdf", ".docx"},
 		BrowserArgs: []string{"--host-resolver-rules=MAP *.test 127.0.0.1", "--no-proxy-server"},
 		Rules:       policy.Rules{Allow: []string{"site.test"}, AllowHTTP: true}})
 	if err != nil {
@@ -158,11 +163,48 @@ func TestToolsEndToEnd(t *testing.T) {
 	if r.Pending == nil || r.Pending.Kind != policy.KindHandOver {
 		t.Errorf("hand over: %+v", r)
 	}
+	if !s.Status().Handing {
+		t.Error("a hand-over card out doesn't give the user the browser")
+	}
+	run("browser_snapshot", Args{})
+	if s.Status().Handing {
+		t.Error("the browser stayed the user's after the next step")
+	}
 	// Another chat can't take the browser.
 	other := env
 	other.Owner = "chat-2"
 	if r, _ := tools["browser_snapshot"].Run(ctx, other, Args{}); !r.Refused {
 		t.Errorf("second chat used the browser: %s", r.Text)
+	}
+	// The page as a PDF, and a download the site's own export gives.
+	r = run("browser_save", Args{"what": "pdf", "name": "Request"})
+	if r.Refused || r.File == nil || r.File.Name != "Request.pdf" || !strings.HasPrefix(string(r.File.Data), "%PDF-") {
+		t.Fatalf("pdf: %+v", r)
+	}
+	r = run("browser_save", Args{"what": "pdf", "expect": "Nowhere on this page"})
+	if !r.Refused || r.File != nil {
+		t.Errorf("pdf of a page without the expected words: %+v", r)
+	}
+	r = run("browser_save", Args{"what": "download"})
+	if !r.Refused || !strings.Contains(r.Text, "no download") {
+		t.Errorf("download before any: %+v", r)
+	}
+	r = run("browser_go", Args{"url": site.URL("site.test", "/links")})
+	r = run("browser_click", Args{"ref": ref(r.Text, `link "Download the report"`)})
+	if !strings.Contains(r.Text, "wasn't kept") {
+		t.Errorf("a .bin download: %s", r.Text)
+	}
+	r = run("browser_snapshot", Args{})
+	r = run("browser_click", Args{"ref": ref(r.Text, `link "Export PDF"`)})
+	if !strings.Contains(r.Text, "A download started: Monthly report.pdf") {
+		t.Errorf("export click: %s", r.Text)
+	}
+	r = run("browser_save", Args{"what": "download", "name": "March"})
+	if r.Refused || r.File == nil || r.File.Name != "March.pdf" || !strings.HasPrefix(string(r.File.Data), "%PDF-") {
+		t.Fatalf("download: %+v", r)
+	}
+	if r = run("browser_save", Args{"what": "download"}); !r.Refused {
+		t.Errorf("the same download twice: %+v", r)
 	}
 	run("browser_go", Args{"action": "close", "where": "browser"})
 	if r, _ := tools["browser_snapshot"].Run(ctx, other, Args{}); r.Refused && strings.Contains(r.Text, "another chat") {

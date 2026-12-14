@@ -131,6 +131,11 @@ func (s *Site) page(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/redirect-blocked":
 		http.Redirect(w, r, fmt.Sprintf("http://blocked.test:%d/", s.Port), http.StatusFound)
 		return
+	case r.URL.Path == "/export.pdf":
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", `attachment; filename="Monthly report.pdf"`)
+		io.WriteString(w, "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n")
+		return
 	case r.URL.Path == "/download":
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", `attachment; filename="report.bin"`)
@@ -185,6 +190,7 @@ var pages = map[string]string{
 <a href="http://blocked.test:{{port}}/">Blocked site</a>
 <a href="/redirect-blocked">Redirects to blocked</a>
 <a href="/download">Download the report</a>
+<a href="/export.pdf">Export PDF</a>
 <button onclick="window.open('http://other.test:{{port}}/frame')">Open a popup</button>
 <a href="/form">Form page</a>`,
 

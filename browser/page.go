@@ -34,6 +34,23 @@ type Options struct {
 	// AgentName names the agent on the user's cards ("Quartermaster").
 	// Default "the assistant".
 	AgentName string
+	// DownloadDir, when set, lets the page download files into that folder
+	// through the DevTools protocol, telling OnDownload about each one
+	// (the outside browser; the pane downloads through WebView2 itself).
+	// Empty: downloads are refused, unless NativeDownloads.
+	DownloadDir string
+	// OnDownload hears about the page's downloads: started (state
+	// "inProgress"), then "completed" or "canceled".
+	OnDownload func(d DownloadEvent)
+	// NativeDownloads leaves downloads to the window that holds the page
+	// (the pane, which decides each one itself).
+	NativeDownloads bool
+}
+
+// DownloadEvent is one step of a download through the DevTools protocol.
+type DownloadEvent struct {
+	GUID, URL, Name, State string
+	Received, Total        int64
 }
 
 // Page is one page the agent works with.
@@ -56,6 +73,8 @@ type Page struct {
 	grants     map[string]policy.Grant
 	cardSites  map[string]bool
 	sendOK     map[string]bool // origins whose sends the user allowed for the session
+	tookOver   bool            // the user used the page and hasn't given it back yet
+	takeovers  int             // how many times they gave it back (the card's key)
 	filled     map[string]string
 	loading    bool
 	loadedAt   time.Time
@@ -138,8 +157,13 @@ func Attach(ctx context.Context, t cdp.Transport, o Options) (*Page, error) {
 			return nil, fmt.Errorf("browser: %s: %w", m.method, err)
 		}
 	}
-	// Downloads are refused in this version (the pane refuses them too).
-	t.Call(ctx, "Page.setDownloadBehavior", map[string]any{"behavior": "deny"})
+	switch {
+	case o.NativeDownloads:
+	case o.DownloadDir != "":
+		t.Call(ctx, "Page.setDownloadBehavior", map[string]any{"behavior": "allow", "downloadPath": o.DownloadDir})
+	default:
+		t.Call(ctx, "Page.setDownloadBehavior", map[string]any{"behavior": "deny"})
+	}
 	if err := p.refreshFrame(ctx); err != nil {
 		p.Close()
 		return nil, err
@@ -262,10 +286,31 @@ func (p *Page) listen() {
 	})
 	on("Page.downloadWillBegin", func(raw json.RawMessage) {
 		var e struct {
-			URL string `json:"url"`
+			GUID string `json:"guid"`
+			URL  string `json:"url"`
+			Name string `json:"suggestedFilename"`
 		}
 		json.Unmarshal(raw, &e)
-		p.note("The page started a download, and it was refused: gohelm doesn't download files.")
+		if p.o.NativeDownloads {
+			return
+		}
+		if p.o.DownloadDir == "" || p.o.OnDownload == nil {
+			p.note("The page started a download, and it was refused: this browser doesn't download files.")
+			return
+		}
+		p.o.OnDownload(DownloadEvent{GUID: e.GUID, URL: e.URL, Name: e.Name, State: "inProgress"})
+	})
+	on("Page.downloadProgress", func(raw json.RawMessage) {
+		var e struct {
+			GUID     string  `json:"guid"`
+			State    string  `json:"state"`
+			Received float64 `json:"receivedBytes"`
+			Total    float64 `json:"totalBytes"`
+		}
+		if json.Unmarshal(raw, &e) != nil || p.o.OnDownload == nil || p.o.DownloadDir == "" || p.o.NativeDownloads {
+			return
+		}
+		p.o.OnDownload(DownloadEvent{GUID: e.GUID, State: e.State, Received: int64(e.Received), Total: int64(e.Total)})
 	})
 	on("Page.windowOpen", func(raw json.RawMessage) {
 		var e struct {
@@ -394,6 +439,13 @@ func (p *Page) URL() string {
 
 // Origin is the page's origin, from its address.
 func (p *Page) Origin() string { return originOf(p.URL()) }
+
+// Title is the page's title as it was when it last loaded.
+func (p *Page) Title() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.title
+}
 
 // Close stops listening. It doesn't close the page itself.
 func (p *Page) Close() {
