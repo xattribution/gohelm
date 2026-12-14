@@ -163,7 +163,7 @@ func paneChecks(ctx context.Context, dir string) {
 	check(err == nil && strings.Contains(r.Text, "Example Domain"), "browser_go through the session opens the pane", err, r.Text)
 	r, _ = tools["browser_read"].Run(ctx, env, gohelm.Args{})
 	check(strings.Contains(r.Text, "illustrative examples") || strings.Contains(r.Text, "documentation"), "browser_read", r.Text)
-	r, _ = tools["browser_save"].Run(ctx, env, gohelm.Args{"what": "pdf", "name": "Example", "expect": "Example Domain"})
+	r, _ = tools["browser_save"].Run(ctx, env, gohelm.Args{"what": "pdf", "name": "Example", "expect": "documentation"})
 	check(r.File != nil && r.File.Name == "Example.pdf" && strings.HasPrefix(string(r.File.Data), "%PDF-"), "browser_save prints the page to a PDF", r.Text)
 	r, _ = tools["browser_go"].Run(ctx, env, gohelm.Args{"url": "https://httpbin.org/response-headers?Content-Type=application%2Fpdf&Content-Disposition=attachment%3B%20filename%3Dcheck.pdf"})
 	check(strings.Contains(r.Text, "A download started: check.pdf"), "a PDF download is kept for browser_save", r.Text)

@@ -143,6 +143,16 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 	before := s.downloadCount()
 	res, err := fn(pg)
 	if err == nil {
+		// An address that's a download aborts its navigation, and the
+		// window may hear about the download a moment later.
+		if strings.Contains(res.Text, "ERR_ABORTED") {
+			for i := 0; i < 20 && s.downloadCount() == before; i++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if s.downloadCount() > before {
+				res.Text, res.Summary, res.Refused = "The address gave a file instead of a page.", "Started a download", false
+			}
+		}
 		res.Text += s.downloadNotes(before)
 		// A hand-over card puts the user in charge of the browser until
 		// they answer it: the window comes to the front for them.
