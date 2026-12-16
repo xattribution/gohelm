@@ -322,7 +322,7 @@ func (p *Page) linksTo(ctx context.Context, raw string) bool {
 		return false
 	}
 	norm := func(u string) string {
-		u = p.o.Rules.Unwrap(strings.TrimSpace(u))
+		u = p.rules().Unwrap(strings.TrimSpace(u))
 		if i := strings.IndexByte(u, '#'); i >= 0 {
 			u = u[:i]
 		}
@@ -534,7 +534,7 @@ func (p *Page) confirmCommit(ctx context.Context, env policy.Env, a action, t re
 	siteOK := p.sendOK[a.origin]
 	cardSite := p.cardSites[a.origin]
 	p.mu.Unlock()
-	if siteOK || !p.o.Rules.NeedsOK(a.class, cardSite) {
+	if siteOK || !p.rules().NeedsOK(a.class, cardSite) {
 		p.mu.Lock()
 		p.approvedNext = true
 		p.mu.Unlock()
@@ -785,7 +785,7 @@ func (p *Page) Fill(ctx context.Context, env policy.Env, fields []FieldValue) (O
 	p.mu.Lock()
 	cardSite := p.cardSites[origin]
 	p.mu.Unlock()
-	if p.o.Rules.NeedsOK(policy.Input, cardSite) {
+	if p.rules().NeedsOK(policy.Input, cardSite) {
 		var detail, keyParts []string
 		for _, pl := range plans {
 			detail = append(detail, pl.t.name+" = "+policy.ShortPageText(pl.fv.Value, 60))

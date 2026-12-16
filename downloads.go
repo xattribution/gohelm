@@ -57,7 +57,7 @@ func (s *Session) downloadOK(raw, name string) bool {
 		}
 		raw = p.URL()
 	}
-	return s.cfg.Rules.Check(raw).Verdict != policy.Refused
+	return s.Rules().Check(raw).Verdict != policy.Refused
 }
 
 func randName() string {

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/xattribution/gohelm/browser"
 	"github.com/xattribution/gohelm/cdp"
@@ -106,6 +107,9 @@ type Config struct {
 // Session holds the browser and desktop state the tools share.
 type Session struct {
 	cfg Config
+	// rules are the rules in force, replaced whole by SetRules so pages
+	// checking them on other goroutines never see one half-written.
+	rules atomic.Pointer[policy.Rules]
 
 	mu    sync.Mutex
 	owner string
@@ -151,11 +155,19 @@ func New(cfg Config) (*Session, error) {
 	if cfg.WorkingStatus == "" {
 		cfg.WorkingStatus = "The assistant is working"
 	}
-	return &Session{cfg: cfg, where: "pane"}, nil
+	s := &Session{cfg: cfg, where: "pane"}
+	r := cfg.Rules
+	s.rules.Store(&r)
+	return s, nil
 }
 
-// Rules are the session's rules (hosts may change them between calls).
-func (s *Session) Rules() *policy.Rules { return &s.cfg.Rules }
+// Rules are the rules in force. Treat them as read-only: SetRules
+// replaces them.
+func (s *Session) Rules() *policy.Rules { return s.rules.Load() }
+
+// SetRules replaces the session's rules; pages use them from their next
+// check. The desktop driver keeps the rules it started with.
+func (s *Session) SetRules(r policy.Rules) { s.rules.Store(&r) }
 
 // claim lets one owner at a time use the session.
 func (s *Session) claim(owner string) error {
@@ -199,7 +211,7 @@ func (s *Session) page(ctx context.Context, where string) (*browser.Page, error)
 }
 
 func (s *Session) bopts(pane bool) browser.Options {
-	o := browser.Options{Rules: &s.cfg.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName, UserHas: s.userHas}
+	o := browser.Options{Rules: s.Rules(), LiveRules: s.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName, UserHas: s.userHas}
 	if pane {
 		o.NativeDownloads = true // the pane's own handler decides (paneDownload)
 	} else if s.cfg.DownloadDir != "" && len(s.cfg.Downloads) > 0 {
@@ -260,7 +272,7 @@ func (s *Session) openPane(ctx context.Context) (PaneHandle, error) {
 			// their sign-in goes where it has to (a certificate step on
 			// another host) and comes back. Blocked sites never open.
 			// Asking about new sites happens in the page's own checks.
-			v := s.cfg.Rules.Check(u)
+			v := s.Rules().Check(u)
 			return v.Verdict != policy.Refused || v.Unlisted && s.userHas()
 		},
 		Certificate: s.certificateOK,
@@ -288,14 +300,14 @@ func (s *Session) certificateOK(host string, port int) bool {
 		return false
 	}
 	top := p.URL()
-	v := s.cfg.Rules.Check(top)
+	v := s.Rules().Check(top)
 	// While the user has the browser, their sign-in may ask for their
 	// certificate from the host it went to; Windows asks them for the PIN,
 	// which is their own yes. Otherwise the page got to its site with the
 	// rules' or the user's OK, so only a request from another host (a
 	// frame, a sub-request) is refused.
 	if s.userHas() {
-		hv := s.cfg.Rules.Check("https://" + host)
+		hv := s.Rules().Check("https://" + host)
 		if hv.Verdict != policy.Refused || hv.Unlisted {
 			if v.Verdict != policy.Refused {
 				p.MarkCardSite(v.Origin)

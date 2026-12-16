@@ -22,6 +22,10 @@ import (
 type Options struct {
 	// Rules are the site and action rules (required).
 	Rules *policy.Rules
+	// LiveRules, if set, gives the rules in force at each check, so a host
+	// can replace them while pages work (Session.SetRules); Rules is then
+	// only the first set.
+	LiveRules func() *policy.Rules
 	// Consent, if set, keeps "this site" answers beyond the session.
 	Consent policy.Consent
 	// MaxChars caps a snapshot's text (default 6000).
@@ -241,7 +245,7 @@ func (p *Page) listen() {
 		p.mu.Unlock()
 		// A page that ends up somewhere it may not be (a redirect the checks
 		// missed, a service worker, the back-forward cache) is left blank.
-		if v := p.o.Rules.Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
+		if v := p.rules().Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
 			go p.t.Call(context.Background(), "Page.navigate", map[string]any{"url": "about:blank"})
 			p.note("Left " + v.Host + ": " + v.Reason + ".")
 		}
@@ -488,10 +492,20 @@ func (p *Page) MarkCardSite(origin string) {
 	p.mu.Unlock()
 }
 
+// rules are the rules in force now.
+func (p *Page) rules() *policy.Rules {
+	if p.o.LiveRules != nil {
+		if r := p.o.LiveRules(); r != nil {
+			return r
+		}
+	}
+	return p.o.Rules
+}
+
 // grant is what the agent may do on origin: the rules, then this session's
 // and the host's remembered answers.
 func (p *Page) grant(raw string) (policy.SiteResult, policy.Grant) {
-	v := p.o.Rules.Check(raw)
+	v := p.rules().Check(raw)
 	switch v.Verdict {
 	case policy.Refused:
 		return v, policy.GrantDenied

@@ -161,7 +161,7 @@ func (p *Page) tree(ctx context.Context) (*axNode, []string, error) {
 	// own sign-in went through it while they had the browser: the agent
 	// never reads it.
 	if len(frs) > 0 && frs[0].url != "about:blank" && !strings.HasPrefix(frs[0].url, "chrome-error:") {
-		if v := p.o.Rules.Check(frs[0].url); v.Verdict == policy.Refused {
+		if v := p.rules().Check(frs[0].url); v.Verdict == policy.Refused {
 			return nil, nil, &NotReadableError{Host: v.Host}
 		}
 	}
