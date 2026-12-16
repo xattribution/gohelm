@@ -157,6 +157,14 @@ func (p *Page) tree(ctx context.Context) (*axNode, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// A page on a site the rules refuse is there only because the user's
+	// own sign-in went through it while they had the browser: the agent
+	// never reads it.
+	if len(frs) > 0 && frs[0].url != "about:blank" && !strings.HasPrefix(frs[0].url, "chrome-error:") {
+		if v := p.o.Rules.Check(frs[0].url); v.Verdict == policy.Refused {
+			return nil, nil, &NotReadableError{Host: v.Host}
+		}
+	}
 	var root *axNode
 	byOwner := map[int]*axNode{} // iframe element's backend ID → that frame's root
 	var hiddenFrames []string
@@ -750,4 +758,12 @@ func (v *visibility) secret(backend int, label string) bool {
 	n := v.nodes[backend]
 	return policy.SecretField(policy.Field{Type: n.attrs["type"], Autocomplete: n.attrs["autocomplete"], Name: n.attrs["name"],
 		ID: n.attrs["id"], Placeholder: n.attrs["placeholder"], Label: label})
+}
+
+// NotReadableError: the page is on a site the agent may not read (the
+// user's sign-in took it there).
+type NotReadableError struct{ Host string }
+
+func (e *NotReadableError) Error() string {
+	return "the page is on " + e.Host + ", a site the policy doesn't list, so it can't be read. The user's sign-in went there; wait for it to come back to an allowed site, or open an allowed address"
 }

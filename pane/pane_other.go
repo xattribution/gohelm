@@ -19,6 +19,7 @@ func Available() bool { return false }
 
 func (w *Window) Transport() cdp.Transport { return nil }
 func (w *Window) Show()                    {}
+func (w *Window) Hide()                    {}
 func (w *Window) Focus()                   {}
 func (w *Window) DownloadState(string) (string, int64) {
 	return "canceled", 0

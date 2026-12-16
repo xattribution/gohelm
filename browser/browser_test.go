@@ -2,10 +2,13 @@ package browser
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -512,10 +515,24 @@ func TestUserActivityPauses(t *testing.T) {
 	r := newRig(t, defaultRules())
 	r.open("/overlay")
 	time.Sleep(2 * time.Second) // past the action's grace
-	// The user clicks in the page.
-	r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": 600, "y": 600, "button": "left", "clickCount": 1})
-	r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": 600, "y": 600, "button": "left", "clickCount": 1})
+	click := func(x, y float64) {
+		r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
+		r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
+		time.Sleep(100 * time.Millisecond)
+	}
+	// A click on bare page (bringing the window to the front) and a scroll
+	// aren't the user taking it.
+	click(600, 600)
+	r.page.t.Call(r.ctx, "Input.dispatchMouseEvent", map[string]any{"type": "mouseWheel", "x": 600, "y": 600, "deltaX": 0, "deltaY": 120})
 	time.Sleep(100 * time.Millisecond)
+	if o, _ := r.page.Scroll(r.ctx, r.env(), "down", ""); o.Pending != nil && o.Pending.Kind == policy.KindHandOver {
+		t.Fatalf("a stray click took over: %s", o.Text)
+	}
+	time.Sleep(2 * time.Second) // past the scroll's grace
+	// The user clicks a button: that's taking it.
+	var at struct{ X, Y float64 }
+	r.eval(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent === 'Accept cookies').getBoundingClientRect(); return {X: b.x + b.width/2, Y: b.y + b.height/2}; })()`, &at)
+	click(at.X, at.Y)
 	s := r.snap(SnapOptions{})
 	ref := refOf(t, s, `button "Under the banner"`)
 	o, _ := r.page.Click(r.ctx, r.env(), ref, false)
@@ -560,5 +577,42 @@ func TestAuditNeverHoldsTypedText(t *testing.T) {
 		if strings.Contains(e.Target+e.Error+e.Outcome+e.Action, "Very Private") {
 			t.Errorf("typed text in audit: %+v", e)
 		}
+	}
+}
+
+// While the user has the browser, their sign-in may go through a site no
+// list names; a blocked site still never opens, and the agent can't read
+// the unlisted page.
+func TestUserSignInPassesThroughUnlistedSite(t *testing.T) {
+	r := newRig(t, defaultRules())
+	var has atomic.Bool
+	r.page.o.UserHas = has.Load
+	r.open("/links")
+	goTo := func(u string) string {
+		r.eval(fmt.Sprintf("location.href = %q", u), nil)
+		time.Sleep(1500 * time.Millisecond)
+		var at string
+		r.eval("location.href", &at)
+		return at
+	}
+	other := r.site.HTTPS("other.test", "/frame") // plain http never opens unlisted
+	if at := goTo(other); strings.Contains(at, "other.test") {
+		t.Fatalf("an unlisted site opened without the user having the browser: %s", at)
+	}
+	r.open("/links")
+	has.Store(true)
+	if at := goTo(other); !strings.Contains(at, "other.test") {
+		t.Fatalf("the user's sign-in didn't get through: %s", at)
+	}
+	var nr *NotReadableError
+	if _, err := r.page.Snapshot(r.ctx, SnapOptions{}); !errors.As(err, &nr) {
+		t.Errorf("read a page on an unlisted site: %v", err)
+	}
+	if _, err := r.page.Read(r.ctx, "", 0); !errors.As(err, &nr) {
+		t.Errorf("read a page on an unlisted site: %v", err)
+	}
+	r.open("/links")
+	if at := goTo(r.site.HTTPS("blocked.test", "/")); strings.Contains(at, "blocked.test") {
+		t.Errorf("a blocked site opened while the user had the browser: %s", at)
 	}
 }

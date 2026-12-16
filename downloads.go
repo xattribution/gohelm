@@ -289,6 +289,27 @@ func (s *Session) ShowBrowser() {
 	}
 }
 
+// userHas says the user has the browser: a hand-over card is out.
+func (s *Session) userHas() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handing
+}
+
+// hideIfHidden puts the pane out of sight again when the host keeps it
+// hidden (Config.PaneHidden).
+func (s *Session) hideIfHidden() {
+	s.mu.Lock()
+	h := s.pane
+	s.mu.Unlock()
+	if !s.cfg.PaneHidden || h == nil {
+		return
+	}
+	if x, ok := h.(interface{ Hide() }); ok {
+		x.Hide()
+	}
+}
+
 // Status is what a host shows about the browser: whether it's open, who
 // is using it, the page and whether the user has it.
 type Status struct {

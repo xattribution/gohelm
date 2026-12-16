@@ -79,8 +79,12 @@ func (p *Page) begin(ctx context.Context, env policy.Env, a action) (stop *Outco
 	p.mu.Lock()
 	p.acting = true
 	// An approval covers the action it was given for and what the page
-	// sends right after it, never a later action.
-	if p.approvedNext {
+	// sends right after it, never a later action. Opening an address the
+	// rules let it open (or reloading, going back or forward) isn't a send:
+	// what the page sends while it loads is the site's own doing, so it
+	// goes without a card (a sign-in page checking its session, say). A
+	// click or a key the page answers with a send still asks.
+	if p.approvedNext || a.verb == "open" || a.verb == "reload" || a.verb == "back" || a.verb == "forward" {
 		p.allowSendTill = time.Now().Add(15 * time.Second)
 	} else {
 		p.allowSendTill = time.Time{}
@@ -1126,6 +1130,17 @@ func (p *Page) PrintPDF(ctx context.Context) ([]byte, error) {
 // Forget drops refs and the last snapshot (after the user used the page).
 func (p *Page) Forget() {
 	p.mu.Lock()
+	p.newDocumentLocked()
+	p.mu.Unlock()
+}
+
+// HandedBack marks the end of a hand-over the user finished: what they
+// did in the window was what they were asked to do, so it isn't them
+// taking the page from the agent's next step.
+func (p *Page) HandedBack() {
+	p.mu.Lock()
+	p.tookOver = false
+	p.actEnd = time.Now()
 	p.newDocumentLocked()
 	p.mu.Unlock()
 }

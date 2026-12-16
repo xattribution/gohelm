@@ -59,6 +59,11 @@ type Config struct {
 	PaneTitle string
 	// PaneOwner is the host's window, which the pane stays in front of.
 	PaneOwner uintptr
+	// PaneHidden keeps the pane out of sight while the agent works, like a
+	// page nobody needs to watch: it shows when the agent hands it to the
+	// user (browser_hand_over) or the host calls ShowBrowser, and hides
+	// again when they give it back.
+	PaneHidden bool
 	// OpenPane, if set, opens the host's own pane instead.
 	OpenPane func(ctx context.Context, s *Session) (PaneHandle, error)
 	// BrowserDir is the outside browser's own profile folder (Full only).
@@ -115,6 +120,8 @@ type Session struct {
 	// page's new window opens as a window of its own, so a sign-in that
 	// reports back to the page that opened it can finish).
 	handing bool
+	// handSeq counts finished hand-overs, so each new one gets its own card.
+	handSeq int
 }
 
 // download is one file a page downloaded, until browser_save takes it.
@@ -191,7 +198,7 @@ func (s *Session) page(ctx context.Context, where string) (*browser.Page, error)
 }
 
 func (s *Session) bopts(pane bool) browser.Options {
-	o := browser.Options{Rules: &s.cfg.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName}
+	o := browser.Options{Rules: &s.cfg.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName, UserHas: s.userHas}
 	if pane {
 		o.NativeDownloads = true // the pane's own handler decides (paneDownload)
 	} else if s.cfg.DownloadDir != "" && len(s.cfg.Downloads) > 0 {
@@ -234,7 +241,9 @@ func (s *Session) panePage(ctx context.Context) (*browser.Page, error) {
 	s.mu.Lock()
 	s.pane, s.pPage = h, p
 	s.mu.Unlock()
-	h.Show()
+	if !s.cfg.PaneHidden {
+		h.Show()
+	}
 	return p, nil
 }
 
@@ -245,9 +254,13 @@ func (s *Session) openPane(ctx context.Context) (PaneHandle, error) {
 		DataDir: s.cfg.PaneDir,
 		Owner:   s.cfg.PaneOwner,
 		AllowNavigation: func(u string, top, user bool) bool {
-			// The host-level check: never a refused site, whoever navigates.
+			// The host-level check: never a refused site, whoever navigates,
+			// except a site no list names while the user has the browser:
+			// their sign-in goes where it has to (a certificate step on
+			// another host) and comes back. Blocked sites never open.
 			// Asking about new sites happens in the page's own checks.
-			return s.cfg.Rules.Check(u).Verdict != policy.Refused
+			v := s.cfg.Rules.Check(u)
+			return v.Verdict != policy.Refused || v.Unlisted && s.userHas()
 		},
 		Certificate: s.certificateOK,
 		Download:    s.paneDownload,
@@ -275,12 +288,29 @@ func (s *Session) certificateOK(host string, port int) bool {
 	}
 	top := p.URL()
 	v := s.cfg.Rules.Check(top)
-	// The page got to its site with the rules' or the user's OK, so only a
-	// request from another host (a frame, a sub-request) is refused.
+	// While the user has the browser, their sign-in may ask for their
+	// certificate from the host it went to; Windows asks them for the PIN,
+	// which is their own yes. Otherwise the page got to its site with the
+	// rules' or the user's OK, so only a request from another host (a
+	// frame, a sub-request) is refused.
+	if s.userHas() {
+		hv := s.cfg.Rules.Check("https://" + host)
+		if hv.Verdict != policy.Refused || hv.Unlisted {
+			if v.Verdict != policy.Refused {
+				p.MarkCardSite(v.Origin)
+			}
+			return true
+		}
+	}
 	if v.Verdict == policy.Refused || !strings.EqualFold(v.Host, host) {
 		return false
 	}
 	p.MarkCardSite(v.Origin)
+	// The certificate picker and Windows' PIN prompt belong to the window,
+	// so a hidden window comes up for them.
+	if s.cfg.PaneHidden {
+		s.ShowBrowser()
+	}
 	return true
 }
 

@@ -170,6 +170,13 @@ func TestToolsEndToEnd(t *testing.T) {
 	if s.Status().Handing {
 		t.Error("the browser stayed the user's after the next step")
 	}
+	// The same hand-over is one card wherever the sign-in takes the page.
+	first := r.Pending.Key
+	run("browser_go", Args{"url": site.URL("site.test", "/links")})
+	if r = run("browser_hand_over", Args{"reason": "Sign in with your card."}); r.Pending == nil || r.Pending.Key != first {
+		t.Errorf("a second card for the same hand-over: %+v", r.Pending)
+	}
+	run("browser_snapshot", Args{})
 	// Another chat can't take the browser.
 	other := env
 	other.Owner = "chat-2"

@@ -3,6 +3,7 @@ package gohelm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -163,6 +164,8 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 		s.mu.Unlock()
 		if handing && !was {
 			s.ShowBrowser()
+		} else if was && !handing {
+			s.hideIfHidden() // given back: out of sight again where the host keeps it hidden
 		}
 	}
 	return res, err
@@ -330,7 +333,13 @@ func (s *Session) toolHandOver() Tool {
 		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
 			return s.with(ctx, env, "", func(pg *browser.Page) (Result, error) {
 				reason := a.Str("reason")
-				ask := policy.Ask{Kind: policy.KindHandOver, Key: policy.MakeKey(policy.KindHandOver, pg.URL(), reason), Origin: pg.Origin(), URL: pg.URL(),
+				// One card for one hand-over, wherever the user's steps take
+				// the page meanwhile (a sign-in moves through several
+				// addresses): the key is the reason and which hand-over this is.
+				s.mu.Lock()
+				seq := s.handSeq
+				s.mu.Unlock()
+				ask := policy.Ask{Kind: policy.KindHandOver, Key: policy.MakeKey(policy.KindHandOver, reason, strconv.Itoa(seq)), Origin: pg.Origin(), URL: pg.URL(),
 					Title: reason, Options: []policy.Option{policy.OptDone, policy.OptDeny}}
 				ans, err := env.Ask(ctx, ask)
 				switch {
@@ -339,8 +348,15 @@ func (s *Session) toolHandOver() Tool {
 				case ans == policy.Pending:
 					return Result{Text: "Waiting for the user to: " + reason + " When they're done, call browser_hand_over again with the same reason.", Summary: "Waiting for you", Pending: &ask}, nil
 				case ans == policy.Done || ans == policy.Allow:
-					pg.Forget()
+					s.mu.Lock()
+					s.handSeq++
+					s.mu.Unlock()
+					pg.HandedBack()
 					snap, err := pg.Snapshot(ctx, browser.SnapOptions{})
+					var nr *browser.NotReadableError
+					if errors.As(err, &nr) {
+						return Result{Text: "The user is done, but " + nr.Error() + ".", Summary: "You finished in the browser"}, nil
+					}
 					if err != nil {
 						return Result{}, err
 					}

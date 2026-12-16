@@ -41,6 +41,9 @@ var (
 	pSetForeground   = user32.NewProc("SetForegroundWindow")
 	pIsIconic        = user32.NewProc("IsIconic")
 	pGetClientRect   = user32.NewProc("GetClientRect")
+	pGetWindowRect   = user32.NewProc("GetWindowRect")
+	pSetWindowPos    = user32.NewProc("SetWindowPos")
+	pIsWindowVisible = user32.NewProc("IsWindowVisible")
 	pPostMessage     = user32.NewProc("PostMessageW")
 	pGetMessage      = user32.NewProc("GetMessageW")
 	pTranslate       = user32.NewProc("TranslateMessage")
@@ -329,6 +332,7 @@ type Window struct {
 	status  string
 	title   string
 	dls     map[string]unsafe.Pointer // the window thread's: downloads being saved, by path
+	placed  bool                      // the window thread's: put over the owner once
 }
 
 const wmRun = 0x8000 + 7 // WM_APP + 7
@@ -833,6 +837,7 @@ func (w *Window) finish() {
 // it keeps drawing while the agent works.
 func (w *Window) Show() {
 	w.post(func() {
+		w.place()
 		pShowWindow.Call(w.hwnd, 4) // SW_SHOWNOACTIVATE (restores a minimized window)
 		if w.ctrl != nil {
 			comCall(w.ctrl, ctrlPutIsVisible, 1)
@@ -840,10 +845,45 @@ func (w *Window) Show() {
 	})
 }
 
+// place puts the window over its owner's right side the first time it
+// shows, the way a side panel opens: as tall as the owner and most of its
+// width, so the host stays in sight beside it. On the window's thread.
+func (w *Window) place() {
+	if w.placed || w.o.Owner == 0 {
+		return
+	}
+	w.placed = true
+	if v, _, _ := pIsWindowVisible.Call(w.hwnd); v != 0 {
+		return // already up where the user may have moved it
+	}
+	var r struct{ l, t, r, b int32 }
+	if ok, _, _ := pGetWindowRect.Call(w.o.Owner, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return
+	}
+	ow, oh := r.r-r.l, r.b-r.t
+	if ow < 400 || oh < 300 {
+		return
+	}
+	wd := ow * 3 / 5
+	if wd < 640 {
+		wd = min(640, ow)
+	}
+	x := r.r - wd
+	const noZorder = 0x0004 | 0x0010 // SWP_NOZORDER | SWP_NOACTIVATE
+	pSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(r.t), uintptr(wd), uintptr(oh), noZorder)
+}
+
+// Hide takes the window out of sight; the page goes on loading and
+// answering.
+func (w *Window) Hide() {
+	w.post(func() { pShowWindow.Call(w.hwnd, 0) }) // SW_HIDE
+}
+
 // Focus brings the window to the front and gives it the keyboard, when
 // the user is to use it (a hand-over).
 func (w *Window) Focus() {
 	w.post(func() {
+		w.place()
 		pShowWindow.Call(w.hwnd, 9) // SW_RESTORE
 		pSetForeground.Call(w.hwnd)
 		if w.ctrl != nil {

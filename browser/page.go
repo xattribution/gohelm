@@ -31,6 +31,9 @@ type Options struct {
 	// OnUserActivity, if set, is called when the user uses the page
 	// themselves while the agent is working with it.
 	OnUserActivity func()
+	// UserHas, if set, says the user has the browser (a hand-over): a page
+	// their sign-in takes through a site no list names isn't blanked.
+	UserHas func() bool
 	// AgentName names the agent on the user's cards ("Quartermaster").
 	// Default "the assistant".
 	AgentName string
@@ -194,9 +197,21 @@ const worldScript = `(() => {
     new MutationObserver(r => { s.m += r.length; s.last = Date.now(); })
       .observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
   } catch (e) {}
-  for (const ev of ['pointerdown', 'keydown', 'wheel']) {
-    addEventListener(ev, e => { if (e.isTrusted) s.input = Date.now(); }, true);
-  }
+  // Only input that changes something counts as the user taking the page:
+  // a click on something that acts (a link, a button, a field) or typing.
+  // Scrolling, a click on bare page (the one that brings the window to the
+  // front, say) and keys that only move around don't.
+  const acts = 'a[href],button,input,select,textarea,label,summary,option,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[contenteditable=""],[contenteditable=true],[onclick]';
+  const moves = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End', 'F5', 'F11', 'F12']);
+  addEventListener('click', e => {
+    if (!e.isTrusted) return;
+    const t = e.target instanceof Element ? e.target : e.target && e.target.parentElement;
+    if (t && t.closest(acts)) s.input = Date.now();
+  }, true);
+  addEventListener('keydown', e => {
+    if (!e.isTrusted || moves.has(e.key) || e.ctrlKey && (e.key === 'c' || e.key === 'f')) return;
+    s.input = Date.now();
+  }, true);
 })()`
 
 func (p *Page) listen() {
@@ -225,7 +240,7 @@ func (p *Page) listen() {
 		p.mu.Unlock()
 		// A page that ends up somewhere it may not be (a redirect the checks
 		// missed, a service worker, the back-forward cache) is left blank.
-		if v := p.o.Rules.Check(u); v.Verdict == policy.Refused && u != "about:blank" {
+		if v := p.o.Rules.Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
 			go p.t.Call(context.Background(), "Page.navigate", map[string]any{"url": "about:blank"})
 			p.note("Left " + v.Host + ": " + v.Reason + ".")
 		}
@@ -538,6 +553,11 @@ func (p *Page) onRequest(raw json.RawMessage) {
 	if e.Type == "Document" {
 		v, g := p.grant(e.Request.URL)
 		switch {
+		case v.Verdict == policy.Refused && v.Unlisted && p.o.UserHas != nil && p.o.UserHas():
+			// The user's own sign-in, through a site no list names: it
+			// loads, and the agent can't read it (NotReadableError).
+			cont()
+			return
 		case v.Verdict == policy.Refused:
 			fail()
 			if isMain {

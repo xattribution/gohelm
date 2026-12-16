@@ -80,6 +80,11 @@ type SiteResult struct {
 	Origin  string // scheme://host[:port]
 	Host    string
 	Reason  string
+	// Unlisted: refused only because no list names the site, not blocked
+	// or one gohelm never opens (another scheme, this computer, a private
+	// address, plain http). A sign-in the user does while they have the
+	// browser may pass through such a site (Session.userHas).
+	Unlisted bool
 }
 
 // ErrBadURL is a URL gohelm never opens.
@@ -141,6 +146,7 @@ func (r *Rules) Check(raw string) SiteResult {
 		res.Verdict = AskUser
 	default:
 		res.Reason = "the policy doesn't list this site"
+		res.Unlisted = true
 	}
 	return res
 }
