@@ -75,6 +75,7 @@ type Page struct {
 	worlds     map[string]int // frame ID → gohelm's isolated world
 	grants     map[string]policy.Grant
 	cardSites  map[string]bool
+	lastDoc    string          // the last page address the main frame was let open (chainGrant)
 	sendOK     map[string]bool // origins whose sends the user allowed for the session
 	tookOver   bool            // the user used the page and hasn't given it back yet
 	takeovers  int             // how many times they gave it back (the card's key)
@@ -512,6 +513,31 @@ func (p *Page) grant(raw string) (policy.SiteResult, policy.Grant) {
 	return v, g
 }
 
+// chainGrant is what the page's own next site inherits: a redirect, or a
+// link the page follows, from a site the rules or the user allowed is one
+// chain with one Allow (a web isolation service's hops, a sign-in's). It's
+// the grant of the page's current site or of the last address the main
+// frame was let open (a redirect starts before the page has moved), or
+// NoGrant.
+func (p *Page) chainGrant() policy.Grant {
+	p.mu.Lock()
+	cur, last := p.url, p.lastDoc
+	p.mu.Unlock()
+	best := policy.NoGrant
+	for _, u := range []string{cur, last} {
+		if u == "" || strings.HasPrefix(u, "about:") {
+			continue
+		}
+		switch _, g := p.grant(u); g {
+		case policy.GrantAct:
+			return policy.GrantAct
+		case policy.GrantRead:
+			best = policy.GrantRead
+		}
+	}
+	return best
+}
+
 func (p *Page) setGrant(origin string, g policy.Grant, always bool) {
 	p.mu.Lock()
 	p.grants[origin] = g
@@ -574,6 +600,15 @@ func (p *Page) onRequest(raw json.RawMessage) {
 				p.setGrant(v.Origin, policy.GrantRead, false)
 				break
 			}
+			// A redirect, or a link the page followed, from an allowed
+			// site: the same chain, so the same Allow, for this session.
+			// Clicks that commit and what the page sends after them still
+			// ask.
+			if from := p.chainGrant(); from != policy.NoGrant {
+				p.setGrant(v.Origin, from, false)
+				env.Log(policy.Event{Time: time.Now(), Phase: "result", Tool: "browser_chain", Action: "follow", Origin: v.Origin, Outcome: "allowed"})
+				break
+			}
 			ask := policy.Ask{Kind: policy.KindSite, Key: policy.MakeKey(policy.KindSite, v.Origin), Origin: v.Origin, URL: e.Request.URL,
 				Title: "Let " + p.o.AgentName + " open " + v.Host + "?", Detail: []string{"Address: " + e.Request.URL},
 				Options: []policy.Option{policy.OptAllow, policy.OptDeny}}
@@ -584,6 +619,9 @@ func (p *Page) onRequest(raw json.RawMessage) {
 				switch {
 				case err == nil && (a == policy.Allow || a == policy.AllowSite):
 					p.setGrant(v.Origin, policy.GrantAct, a == policy.AllowSite)
+					p.mu.Lock()
+					p.lastDoc = e.Request.URL
+					p.mu.Unlock()
 					cont()
 				default:
 					fail()
@@ -592,6 +630,11 @@ func (p *Page) onRequest(raw json.RawMessage) {
 			}()
 			return
 		}
+	}
+	if e.Type == "Document" && isMain {
+		p.mu.Lock()
+		p.lastDoc = e.Request.URL
+		p.mu.Unlock()
 	}
 	if method == "GET" || method == "HEAD" || method == "OPTIONS" {
 		cont()

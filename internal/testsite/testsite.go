@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -47,8 +48,8 @@ func Start() (*Site, error) {
 		return nil, err
 	}
 	s := &Site{Port: ln.Addr().(*net.TCPAddr).Port, ln: ln}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.page)
+	// No ServeMux: it would clean an isolation address's "//" away.
+	mux := http.HandlerFunc(s.page)
 	s.srv = &http.Server{Handler: mux}
 	go s.srv.Serve(ln)
 	cert, err := selfSigned()
@@ -126,8 +127,18 @@ func (s *Site) page(w http.ResponseWriter, r *http.Request) {
 	if i := strings.LastIndexByte(host, ':'); i >= 0 {
 		host = host[:i]
 	}
-	body, ok := pages[r.URL.Path]
+	path := r.URL.Path
+	if host == "iso.test" && strings.HasPrefix(path, "/https://") {
+		// A web isolation service: it shows the page whose address it carries.
+		if u, err := url.Parse(strings.TrimPrefix(path, "/")); err == nil {
+			path = u.Path
+		}
+	}
+	body, ok := pages[path]
 	switch {
+	case r.URL.Path == "/go":
+		http.Redirect(w, r, r.URL.Query().Get("to"), http.StatusFound)
+		return
 	case r.URL.Path == "/redirect-blocked":
 		http.Redirect(w, r, fmt.Sprintf("http://blocked.test:%d/", s.Port), http.StatusFound)
 		return
@@ -141,7 +152,7 @@ func (s *Site) page(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="report.bin"`)
 		io.WriteString(w, "binary")
 		return
-	case host == "other.test" && r.URL.Path == "/frame":
+	case host != "site.test" && host != "blocked.test" && r.URL.Path == "/frame":
 		body, ok = `<!doctype html><title>Other</title><p>SECRET FRAME TEXT</p><button>Frame button</button>`, true
 	case host == "blocked.test":
 		body, ok = `<!doctype html><title>Blocked site</title><p>You should never see this.</p>`, true
@@ -151,11 +162,15 @@ func (s *Site) page(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body = strings.ReplaceAll(body, "{{port}}", fmt.Sprint(s.Port))
+	body = strings.ReplaceAll(body, "{{tlsport}}", fmt.Sprint(s.TLSPort))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	io.WriteString(w, body)
 }
 
 var pages = map[string]string{
+	"/chain": `<!doctype html><title>Results</title><h1>Results</h1>
+<a href="https://fourth.test:{{tlsport}}/frame">Fourth site</a>
+<a href="https://sixth.test:{{tlsport}}/frame">Sixth site</a>`,
 	"/form": `<!doctype html><html><head><title>Travel request</title>
 <style>
 .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }

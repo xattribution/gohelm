@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -614,5 +615,54 @@ func TestUserSignInPassesThroughUnlistedSite(t *testing.T) {
 	r.open("/links")
 	if at := goTo(r.site.HTTPS("blocked.test", "/")); strings.Contains(at, "blocked.test") {
 		t.Errorf("a blocked site opened while the user had the browser: %s", at)
+	}
+}
+
+// One Allow covers a chain: the redirect and the isolation service's
+// address the allowed page goes through, a link it follows and an address
+// it links to open without a card. An address the agent comes up with
+// asks again.
+func TestOneAllowPerChain(t *testing.T) {
+	rules := defaultRules()
+	rules.AskOutside = true
+	rules.Isolation = []string{"iso.test"}
+	r := newRig(t, rules)
+	via := r.site.HTTPS("iso.test", "/"+r.site.HTTPS("third.test", "/chain"))
+	start := r.site.HTTPS("other.test", "/go?to="+url.QueryEscape(via))
+	o, _ := r.page.Navigate(r.ctx, r.env(), start)
+	if o.Pending == nil || o.Pending.Kind != policy.KindSite {
+		t.Fatalf("no site card: %+v", o)
+	}
+	r.gate.allowed[o.Pending.Key] = true
+	o, _ = r.page.Navigate(r.ctx, r.env(), start)
+	if o.Refused || o.Pending != nil || !strings.Contains(o.Text, "Fourth site") {
+		t.Fatalf("the redirect through isolation didn't open: %+v", o)
+	}
+	// The card and the host's rerun with its answer: one question.
+	n := len(r.gate.asks)
+	if n != 2 {
+		t.Fatalf("asked %d times, want once: %v", n, r.gate.kinds())
+	}
+	// A link the page follows.
+	s := r.snap(SnapOptions{})
+	o, _ = r.page.Click(r.ctx, r.env(), refOf(t, s, `link "Sixth site"`), false)
+	if !strings.Contains(r.page.URL(), "sixth.test") || len(r.gate.asks) != n {
+		t.Fatalf("the followed link: %s asks=%v %s", r.page.URL(), r.gate.kinds(), o.Text)
+	}
+	// An address the page links to.
+	r.page.Navigate(r.ctx, r.env(), via)
+	o, _ = r.page.Navigate(r.ctx, r.env(), r.site.HTTPS("fourth.test", "/frame"))
+	if o.Refused || o.Pending != nil || len(r.gate.asks) != n {
+		t.Fatalf("the linked address: %+v asks=%v", o, r.gate.kinds())
+	}
+	// An address nothing links to asks.
+	o, _ = r.page.Navigate(r.ctx, r.env(), r.site.HTTPS("fifth.test", "/frame"))
+	if o.Pending == nil || o.Pending.Kind != policy.KindSite {
+		t.Fatalf("a new address didn't ask: %+v", o)
+	}
+	// Blocked stays blocked inside a chain.
+	o, _ = r.page.Navigate(r.ctx, r.env(), r.site.HTTPS("iso.test", "/"+r.site.HTTPS("blocked.test", "/")))
+	if !o.Refused {
+		t.Errorf("blocked site through isolation opened: %s", o.Text)
 	}
 }

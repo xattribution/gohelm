@@ -44,6 +44,36 @@ type Rules struct {
 	CardSitesConfirm string `json:"card_sites_confirm,omitempty"`
 	// Desktop are the desktop driver's rules (Full profile only).
 	Desktop DesktopRules `json:"desktop,omitempty"`
+	// Isolation lists web isolation services whose addresses carry the
+	// real address in their path, such as Menlo Security's
+	// "https://safe.menlosecurity.com/https://example.org/". An address on
+	// one is checked as the address it carries, so allowing example.org
+	// covers it; the service's own pages are checked as themselves.
+	Isolation []string `json:"isolation,omitempty"`
+}
+
+// Unwrap is the address an isolation service's address carries (Rules.
+// Isolation), or raw itself when it carries none.
+func (r *Rules) Unwrap(raw string) string {
+	if len(r.Isolation) == 0 {
+		return raw
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !matchAny(r.Isolation, strings.ToLower(u.Scheme), host, u.Port()) {
+		return raw
+	}
+	inner := strings.TrimPrefix(u.EscapedPath(), "/")
+	if u.RawQuery != "" {
+		inner += "?" + u.RawQuery
+	}
+	if l := strings.ToLower(inner); strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://") {
+		return inner
+	}
+	return raw
 }
 
 // DesktopRules limit the desktop driver.
@@ -92,6 +122,7 @@ var ErrBadURL = errors.New("policy: not a web address gohelm opens")
 
 // Check says whether the agent may open u.
 func (r *Rules) Check(raw string) SiteResult {
+	raw = r.Unwrap(raw)
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" && u.Scheme != "about" {
 		return SiteResult{Verdict: Refused, Reason: "it isn't a complete web address"}

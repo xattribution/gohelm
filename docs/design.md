@@ -73,7 +73,7 @@ Input that opens a dialog returns as soon as the dialog opens (a click that open
 
 ## Safety model
 
-**Sites.** `allow` (read and act), `read_only` (read and follow links, never type or submit) and `block` (never). Patterns follow Edge's URL policies: `example.mil` covers its subdomains, `.example.mil` the host only. Sites on no list are refused, or asked about once when `AskOutside` is on. Always refused: this computer's own addresses, any scheme but https and http (`javascript:`, `data:`, `file:`, `blob:`, `edge:`, external protocols), addresses with user names, and plain http, private addresses and single-label hosts unless listed.
+**Sites.** `allow` (read and act), `read_only` (read and follow links, never type or submit) and `block` (never). Patterns follow Edge's URL policies: `example.mil` covers its subdomains, `.example.mil` the host only. Sites on no list are refused, or asked about once when `AskOutside` is on. One Allow covers a chain: a redirect or a link the page follows from an allowed site, and an address the agent opens that the allowed page links to, get that site's grant for the session without a card; an address the agent comes up with itself asks. A web isolation service named in `Isolation` (its addresses carry the real one in their path, `https://safe.menlosecurity.com/https://example.org/`) is checked as the address it carries. Always refused: this computer's own addresses, any scheme but https and http (`javascript:`, `data:`, `file:`, `blob:`, `edge:`, external protocols), addresses with user names, and plain http, private addresses and single-label hosts unless listed.
 
 Checks happen at three levels:
 1. Before the agent navigates.

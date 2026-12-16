@@ -60,7 +60,7 @@ A ref stays the same while its element is on the page. After an action, the resu
 
 ## Safety
 
-- **Sites.** `policy.Rules` lists the sites the agent may use (`allow`), only read (`read_only`) or never open (`block`). Sites on no list are refused, or asked about when `AskOutside` is on. This computer's own addresses never open, and private addresses and plain http open only when listed.
+- **Sites.** `policy.Rules` lists the sites the agent may use (`allow`), only read (`read_only`) or never open (`block`). Sites on no list are refused, or asked about when `AskOutside` is on; one Allow covers the redirects and links the page follows from there. `Isolation` names web isolation services, whose addresses are checked as the address they carry. This computer's own addresses never open, and private addresses and plain http open only when listed.
 - **Sends.** Clicks on buttons that send, submit, buy, delete, sign or agree wait for the user's OK. So does anything the page tries to send (any request other than GET) right after an action the user didn't approve. The card shows what was filled in and where it goes.
 - **Secrets.** Passwords, PINs, one-time codes, card numbers and ID numbers are never typed. The agent hands those to the user with `browser_hand_over`.
 - **Certificates (CAC).** When the page's own site asks for the user's certificate, the host's check decides whether it may ask. If yes, WebView2 shows its own picker and Windows its own PIN prompt. gohelm never chooses a certificate and never sees a PIN. While the user has the browser on a hand-over, their sign-in may ask from the host it goes to.

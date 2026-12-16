@@ -314,6 +314,33 @@ func (p *Page) answered(ask policy.Ask, a policy.Answer, err error, yes func(sit
 
 // ---- open, back, forward, reload ----
 
+// linksTo says whether the page, on a site with a grant, links to raw
+// (fragments aside, and an isolation service's address as the one it
+// carries).
+func (p *Page) linksTo(ctx context.Context, raw string) bool {
+	if p.chainGrant() == policy.NoGrant {
+		return false
+	}
+	norm := func(u string) string {
+		u = p.o.Rules.Unwrap(strings.TrimSpace(u))
+		if i := strings.IndexByte(u, '#'); i >= 0 {
+			u = u[:i]
+		}
+		return strings.TrimSuffix(u, "/")
+	}
+	want := norm(raw)
+	var links []string
+	if p.evalWorld(ctx, "", "Array.from(document.links, a => a.href).slice(0, 5000)", &links) != nil {
+		return false
+	}
+	for _, l := range links {
+		if norm(l) == want {
+			return true
+		}
+	}
+	return false
+}
+
 // Navigate opens url in the page.
 func (p *Page) Navigate(ctx context.Context, env policy.Env, raw string) (Outcome, error) {
 	raw = strings.TrimSpace(raw)
@@ -328,6 +355,11 @@ func (p *Page) Navigate(ctx context.Context, env policy.Env, raw string) (Outcom
 		return Outcome{Text: "Not opened: " + v.Reason + ".", Summary: "Not opened", Refused: true}, nil
 	case g == policy.GrantDenied:
 		return Outcome{Text: "Not opened: the user said no to " + v.Host + ".", Summary: "Not opened", Refused: true}, nil
+	case v.Verdict == policy.AskUser && g == policy.NoGrant && p.linksTo(ctx, raw):
+		// A link on the allowed page it's on (a search result, say):
+		// following it is the same chain as clicking it.
+		p.setGrant(v.Origin, p.chainGrant(), false)
+		env.Log(policy.Event{Time: time.Now(), Phase: "result", Tool: "browser_chain", Action: "follow", Origin: v.Origin, Outcome: "allowed"})
 	case v.Verdict == policy.AskUser && g == policy.NoGrant:
 		ask := policy.Ask{Kind: policy.KindSite, Key: policy.MakeKey(policy.KindSite, v.Origin), Origin: v.Origin, URL: raw,
 			Title: "Let " + p.o.AgentName + " open " + v.Host + "?", Detail: []string{"Address: " + raw}, Options: []policy.Option{policy.OptAllow, policy.OptAllowSite, policy.OptDeny}}

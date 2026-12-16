@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -302,7 +303,13 @@ func (s *Session) certificateOK(host string, port int) bool {
 			return true
 		}
 	}
-	if v.Verdict == policy.Refused || !strings.EqualFold(v.Host, host) {
+	// A page through a web isolation service is checked as the site it
+	// carries, but the service's own host is the one that asks.
+	topHost := ""
+	if u, err := url.Parse(top); err == nil {
+		topHost = u.Hostname()
+	}
+	if v.Verdict == policy.Refused || !(strings.EqualFold(v.Host, host) || strings.EqualFold(topHost, host)) {
 		return false
 	}
 	p.MarkCardSite(v.Origin)
