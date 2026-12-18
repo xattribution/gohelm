@@ -39,11 +39,16 @@ func ClickClass(role, name string, submit bool) Class {
 	case "checkbox", "radio", "switch", "option", "menuitemcheckbox", "menuitemradio", "tab", "combobox", "listbox", "treeitem", "textbox", "searchbox", "spinbutton", "slider":
 		return Input
 	}
-	if commitWords.MatchString(name) {
+	if commitWords.MatchString(signInWordsRe.ReplaceAllString(name, " ")) {
 		return Commit
 	}
 	return Read
 }
+
+// signInWordsRe are "sign in" and "sign on": a button that starts a
+// sign-in, which the user does themselves (their certificate and PIN, or a
+// hand-over), isn't signing anything. A form's submit button still asks.
+var signInWordsRe = regexp.MustCompile(`(?i)\bsign[ -]?(in|on)\b`)
 
 // secretWords mark a field the agent never types into, by its label, name,
 // id or placeholder.

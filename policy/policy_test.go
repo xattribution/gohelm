@@ -137,3 +137,17 @@ func TestLooksLikeSignIn(t *testing.T) {
 		}
 	}
 }
+
+func TestSignInButtonsAreNotSigning(t *testing.T) {
+	for name, want := range map[string]Class{
+		"Sign in with CAC": Read, "Sign In": Read, "Sign-on with PIV": Read, "Signin": Read,
+		"Sign the memo": Commit, "Sign in and pay": Commit, "E-sign": Commit, "Sign": Commit, "Sign up": Commit,
+	} {
+		if got := ClickClass("button", name, false); got != want {
+			t.Errorf("%q: %v, want %v", name, got, want)
+		}
+	}
+	if ClickClass("button", "Sign in", true) != Commit {
+		t.Error("a form's Sign in submit didn't ask")
+	}
+}
