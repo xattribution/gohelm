@@ -221,7 +221,7 @@ func signInChecks(ctx context.Context, dir string) {
 	check(btn != "", "the portal's sign-in button", o.Text)
 	o, _ = pg.Click(ctx, env, btn, false)
 	time.Sleep(2500 * time.Millisecond)
-	check(signIns.Load() == 1, "the pop-up is asked about as a sign-in", signIns.Load())
+	check(signIns.Load() == 1, "the pop-up is asked about as a sign-in", signIns.Load(), o.Text)
 	check(strings.Contains(pg.URL(), "/signin-popup"), "the page that opened it stays in the main window", pg.URL())
 	s, _ := pg.Snapshot(ctx, browser.SnapOptions{})
 	check(s != nil && s.Title == "Signed in", "the sign-in window reported back to its opener and closed", s)
