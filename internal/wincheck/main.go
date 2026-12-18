@@ -193,9 +193,16 @@ func signInChecks(ctx context.Context, dir string) {
 	// the local test site without any setting for its own names.
 	const host = "site.localtest.me"
 	rules := policy.Rules{Allow: []string{host}, AllowHTTP: true}
-	var signIns atomic.Int32
+	rules.Block = []string{"blocked.localtest.me"}
+	var signIns, blockedTries atomic.Int32
 	w, err := pane.Open(ctx, pane.Options{Title: "gohelm sign-in check", DataDir: filepath.Join(dir, "pane3"),
-		AllowNavigation: func(u string, top, user bool) bool { return rules.Check(u).Verdict != policy.Refused },
+		AllowNavigation: func(u string, top, user bool) bool {
+			ok := rules.Check(u).Verdict != policy.Refused
+			if !ok && strings.Contains(u, "blocked.localtest.me") {
+				blockedTries.Add(1)
+			}
+			return ok
+		},
 		SignIn: func(u string) bool {
 			if policy.LooksLikeSignIn(u) {
 				signIns.Add(1)
@@ -225,6 +232,9 @@ func signInChecks(ctx context.Context, dir string) {
 	check(strings.Contains(pg.URL(), "/signin-popup"), "the page that opened it stays in the main window", pg.URL())
 	s, _ := pg.Snapshot(ctx, browser.SnapOptions{})
 	check(s != nil && s.Title == "Signed in", "the sign-in window reported back to its opener and closed", s)
+	o, _ = pg.Click(ctx, env, refOf(s.Text, `button "Sign in another way"`), false)
+	time.Sleep(2500 * time.Millisecond)
+	check(signIns.Load() == 2 && blockedTries.Load() > 0, "a sign-in window has the main window's checks: a blocked site never opens in it", signIns.Load(), blockedTries.Load(), o.Text)
 	_, err = w.Transport().Call(ctx, "Network.getAllCookies", nil)
 	check(err != nil, "the window's DevTools refuse to hand out cookies", err)
 	_, err = w.Transport().Call(ctx, "Target.getTargets", nil)
