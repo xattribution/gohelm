@@ -76,7 +76,11 @@ func (p *Page) Steps(ctx context.Context, env policy.Env, steps []Step) (Outcome
 		if out.Pending != nil {
 			fmt.Fprintf(&b, "When the user answers, call browser_steps again with only the steps from %d on.\n", stopAt+1)
 		} else {
-			fmt.Fprintf(&b, "Stopped there: steps %d to %d weren't done.\n", stopAt+1, len(steps))
+			if stopAt+1 == len(steps) {
+				fmt.Fprintf(&b, "Stopped there: step %d wasn't done.\n", stopAt+1)
+			} else {
+				fmt.Fprintf(&b, "Stopped there: steps %d to %d weren't done.\n", stopAt+1, len(steps))
+			}
 		}
 	}
 	if p.Dialog() != nil {
