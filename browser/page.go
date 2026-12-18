@@ -246,8 +246,13 @@ func (p *Page) listen() {
 		p.mu.Unlock()
 		// A page that ends up somewhere it may not be (a redirect the checks
 		// missed, a service worker, the back-forward cache) is left blank.
-		if v := p.rules().Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
-			go p.leaveFor(v.Host, v.Reason)
+		// A load that failed shows the browser's own error page, which says
+		// what went wrong (a site that can't be reached, a certificate
+		// refused): it stays, read like any page, rather than going blank.
+		if strings.HasPrefix(u, "chrome-error:") {
+			p.note("The page didn't load; the window shows the browser's error page.")
+		} else if v := p.rules().Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
+			go p.leaveFor(u, v.Host, v.Reason)
 			p.note("Left " + v.Host + ": " + v.Reason + ".")
 		}
 	})
@@ -806,9 +811,15 @@ func shortURL(raw string) string {
 // leaveFor leaves a page that went somewhere it may not be, and puts a
 // short note on the blank page in its place, so a person who looks at the
 // window sees why rather than a white page.
-func (p *Page) leaveFor(host, reason string) {
+func (p *Page) leaveFor(from, host, reason string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	p.mu.Lock()
+	still := p.url == from
+	p.mu.Unlock()
+	if !still {
+		return // the page has already moved on: nothing to leave
+	}
 	if _, err := p.t.Call(ctx, "Page.navigate", map[string]any{"url": "about:blank"}); err != nil {
 		return
 	}
@@ -817,9 +828,12 @@ func (p *Page) leaveFor(host, reason string) {
 		p.mu.Lock()
 		u, f := p.url, p.mainFrame
 		p.mu.Unlock()
-		if u == "about:blank" && f != "" {
+		switch {
+		case u == "about:blank" && f != "":
 			p.t.Call(ctx, "Page.setDocumentContent", map[string]any{"frameId": f, "html": leftNote(host, reason)})
 			return
+		case u != from && u != "about:blank":
+			return // another page is opening: leave it be
 		}
 	}
 }

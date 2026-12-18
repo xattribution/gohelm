@@ -125,6 +125,9 @@ type Session struct {
 	// page's new window opens as a window of its own, so a sign-in that
 	// reports back to the page that opened it can finish).
 	handing bool
+	// certUp: the hidden window came up for a certificate picker; it goes
+	// again once the page has moved past the sign-in (with).
+	certUp bool
 	// handSeq counts finished hand-overs, so each new one gets its own card.
 	handSeq int
 	// signIn is the host of a sign-in window a page opened (pane.SignIn),
@@ -194,6 +197,9 @@ func (s *Session) Release(owner string) {
 		s.owner = ""
 	}
 	handing := s.handing
+	if released && !handing {
+		s.certUp = false
+	}
 	s.mu.Unlock()
 	// The agent's work is over (an answer ended, done or failed): a window
 	// the host keeps hidden goes out of sight again unless the user has it.
@@ -387,9 +393,7 @@ func (s *Session) certificateOK(host string, port int) bool {
 	}
 	if hv, hg := p.SiteGrant(origin); hv.Verdict != policy.Refused && (hg == policy.GrantAct || hg == policy.GrantRead) {
 		p.MarkCardSite(hv.Origin)
-		if s.cfg.PaneHidden {
-			s.ShowBrowser()
-		}
+		s.upForCertificate()
 		return true
 	}
 	// A page through a web isolation service is checked as the site it
@@ -404,10 +408,20 @@ func (s *Session) certificateOK(host string, port int) bool {
 	p.MarkCardSite(v.Origin)
 	// The certificate picker and Windows' PIN prompt belong to the window,
 	// so a hidden window comes up for them.
-	if s.cfg.PaneHidden {
-		s.ShowBrowser()
-	}
+	s.upForCertificate()
 	return true
+}
+
+// upForCertificate brings a hidden window up for the certificate picker
+// and Windows' PIN prompt, which belong to it.
+func (s *Session) upForCertificate() {
+	if !s.cfg.PaneHidden {
+		return
+	}
+	s.mu.Lock()
+	s.certUp = true
+	s.mu.Unlock()
+	s.ShowBrowser()
 }
 
 func (s *Session) extPage(ctx context.Context) (*browser.Page, error) {

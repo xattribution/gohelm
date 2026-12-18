@@ -395,7 +395,7 @@ func TestNavigationRules(t *testing.T) {
 	}
 	// A page left for somewhere it may not be says why, never a white page.
 	r.open("/links")
-	r.page.leaveFor("blocked.test", "<b>it's</b> on the block list")
+	r.page.leaveFor(r.page.URL(), "blocked.test", "<b>it's</b> on the block list")
 	if s3 := r.snap(SnapOptions{All: true}); !strings.Contains(s3, "This window stopped before blocked.test") || !strings.Contains(s3, "<b>it's</b> on the block list") || r.page.URL() != "about:blank" {
 		t.Errorf("the note in its place (%s):\n%s", r.page.URL(), s3)
 	}
