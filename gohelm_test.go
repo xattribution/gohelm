@@ -33,12 +33,12 @@ func TestToolSets(t *testing.T) {
 			t.Errorf("%s is both read-only and changing", tl.Name)
 		}
 	}
-	want := "browser_go browser_snapshot browser_read browser_click browser_fill browser_press browser_dialog browser_hand_over"
+	want := "browser_go browser_snapshot browser_read browser_click browser_fill browser_press browser_steps browser_dialog browser_hand_over"
 	if strings.Join(names, " ") != want {
 		t.Errorf("pane tools: %v", names)
 	}
 	full, _ := New(Config{Profile: Full, Vision: true})
-	if n := len(full.Tools()); n != 14 {
+	if n := len(full.Tools()); n != 15 {
 		t.Errorf("full tools: %d", n)
 	}
 	saving, _ := New(Config{Profile: Pane, PaneDir: "/tmp/x", DownloadDir: "/tmp/dl"})

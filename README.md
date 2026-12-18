@@ -33,7 +33,7 @@ gohelm gives an assistant a browser, and optionally other Windows programs, as t
 
 **Pane.** A browser window your program owns (Microsoft Edge WebView2), driven only through WebView2's own DevTools API. No debugging port opens, so an Edge policy that turns off remote debugging doesn't block it. The window has its own profile folder with Windows-account sign-in, password saving and autofill off.
 
-Pane tools: `browser_go`, `browser_snapshot`, `browser_read`, `browser_click`, `browser_fill`, `browser_press`, `browser_dialog`, `browser_hand_over`, `browser_save` when the host gives a `DownloadDir`, and `browser_screenshot` when `Vision` is on.
+Pane tools: `browser_go`, `browser_snapshot`, `browser_read`, `browser_click`, `browser_fill`, `browser_press`, `browser_steps`, `browser_dialog`, `browser_hand_over`, `browser_save` when the host gives a `DownloadDir`, and `browser_screenshot` when `Vision` is on.
 
 **Full.** The pane, plus:
 - An outside Edge or Chrome that gohelm starts with its own profile, over a pipe (no port).
@@ -56,7 +56,9 @@ URL: https://travel.example.mil/new
 Left out: 5 pieces of text styled to be invisible.
 ```
 
-A ref stays the same while its element is on the page. After an action, the result lists what changed instead of the whole page again. `browser_read` gives the page's text as headings, paragraphs, lists and tables.
+A ref stays the same while its element is on the page. After an action, the result lists what changed instead of the whole page again. `browser_read` gives the page's text as headings, paragraphs, lists and tables, 8,000 characters at a time. A host that picks the passages it sends can read up to a set length in one piece with `Session.ReadWhole`.
+
+`browser_steps` takes several clicks, fills and key presses in one call, so a form the agent already understands costs one round trip instead of one per field. Each step has the same checks as the single action. The run stops at a step that isn't done or waits for the user's OK, says which steps are left, and returns one change list for the whole run. A click can name its target (`"name": "Reports"`) instead of giving a ref: the step clicks the one link, button or tab with that name on the page as it is then, so a run can carry on past a new page, and it stops if there's no such element or more than one.
 
 ## Safety
 

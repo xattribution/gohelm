@@ -13,6 +13,14 @@ import (
 // refs. Text styled to be invisible and frames from other sites are left
 // out, as in a snapshot.
 func (p *Page) Read(ctx context.Context, ref string, offset int) (string, error) {
+	return p.ReadN(ctx, ref, offset, p.o.ReadChars)
+}
+
+// ReadN is Read with its own cap on the characters it gives.
+func (p *Page) ReadN(ctx context.Context, ref string, offset, chars int) (string, error) {
+	if chars <= 0 {
+		chars = p.o.ReadChars
+	}
 	if err := p.refreshFrame(ctx); err != nil {
 		return "", err
 	}
@@ -46,7 +54,7 @@ func (p *Page) Read(ctx context.Context, ref string, offset int) (string, error)
 	if offset > total {
 		offset = total
 	}
-	end := offset + p.o.ReadChars
+	end := offset + chars
 	if end > total {
 		end = total
 	}

@@ -113,7 +113,7 @@ func fromDesk(o desktop.Outcome) Result {
 
 // Tools are the session's tools for its profile.
 func (s *Session) Tools() []Tool {
-	tools := []Tool{s.toolGo(), s.toolSnapshot(), s.toolRead(), s.toolClick(), s.toolFill(), s.toolPress(), s.toolDialog(), s.toolHandOver()}
+	tools := []Tool{s.toolGo(), s.toolSnapshot(), s.toolRead(), s.toolClick(), s.toolFill(), s.toolPress(), s.toolSteps(), s.toolDialog(), s.toolHandOver()}
 	if s.cfg.DownloadDir != "" {
 		tools = append(tools, s.toolSave())
 	}
@@ -267,6 +267,19 @@ func (s *Session) toolRead() Tool {
 		}}
 }
 
+// ReadWhole is browser_read giving up to chars characters in one result,
+// for a host that picks the passages worth sending itself. It takes the
+// browser for env.Owner as a tool call does.
+func (s *Session) ReadWhole(ctx context.Context, env policy.Env, ref string, chars int) (Result, error) {
+	return s.with(ctx, env, "", func(pg *browser.Page) (Result, error) {
+		t, err := pg.ReadN(ctx, ref, 0, chars)
+		if err != nil {
+			return Result{Text: "Not done: " + err.Error(), Refused: true}, nil
+		}
+		return Result{Text: t, Summary: "Read the page"}, nil
+	})
+}
+
 func (s *Session) toolClick() Tool {
 	return Tool{Name: "browser_click", Label: "Clicked in the browser", Outside: true, Changes: true,
 		Description: "Click an element by its ref. Clicks that send, submit, buy, delete, sign or agree wait for the user's OK; so does anything the page tries to send after a click. Returns what changed on the page.",
@@ -307,6 +320,31 @@ func (s *Session) toolPress() Tool {
 		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
 			return s.with(ctx, env, "", func(pg *browser.Page) (Result, error) {
 				o, err := pg.Press(ctx, env, a.Str("key"), a.Str("ref"))
+				return fromOutcome(o), err
+			})
+		}}
+}
+
+func (s *Session) toolSteps() Tool {
+	return Tool{Name: "browser_steps", Label: "Took steps in the browser", Outside: true, Changes: true,
+		Description: "Take several steps in one call, in order: click (by ref, or by name for the one link, button or tab with that name, which works after a new page), fill (ref and value) or press (key, and ref if on an element). Each step has the same checks as browser_click, browser_fill and browser_press, and the run stops at a step that isn't done or waits for the user's OK. Returns one change list for the whole run. Use it when you already know the next steps; take a snapshot first when you don't.",
+		Params: map[string]any{"steps": map[string]any{"type": "array", "maxItems": browser.MaxSteps, "description": "The steps, in order.", "items": map[string]any{"type": "object",
+			"properties": map[string]any{
+				"action": enum("What to do.", "click", "fill", "press"),
+				"ref":    p("string", refDesc),
+				"name":   p("string", "For a click: the name of the one link, button or tab to click, in place of a ref."),
+				"value":  p("string", "For a fill: the text, the option's label, or true/false."),
+				"key":    p("string", "For a press: the key."),
+			}, "required": []string{"action"}}}},
+		Required: []string{"steps"},
+		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
+			var steps []browser.Step
+			b, _ := json.Marshal(a["steps"])
+			if err := json.Unmarshal(b, &steps); err != nil || len(steps) == 0 {
+				return Result{Text: "Not done: steps must be a list of {action, ref or name, value, key}.", Refused: true}, nil
+			}
+			return s.with(ctx, env, "", func(pg *browser.Page) (Result, error) {
+				o, err := pg.Steps(ctx, env, steps)
 				return fromOutcome(o), err
 			})
 		}}

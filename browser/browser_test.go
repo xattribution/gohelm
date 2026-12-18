@@ -666,3 +666,75 @@ func TestOneAllowPerChain(t *testing.T) {
 		t.Errorf("blocked site through isolation opened: %s", o.Text)
 	}
 }
+
+func TestStepsRunInOneCallAndStopAtTheUsersOK(t *testing.T) {
+	r := newRig(t, defaultRules())
+	r.open("/links")
+	r.snap(SnapOptions{})
+	o, err := r.page.Steps(r.ctx, r.env(), []Step{{Action: "click", Name: "form page"}})
+	if err != nil || o.Refused || !strings.Contains(o.Text, "Travel request") || !strings.Contains(o.Text, "1. Clicked") {
+		t.Fatalf("click by name: %v %+v", err, o)
+	}
+	s := r.snap(SnapOptions{})
+	o, err = r.page.Steps(r.ctx, r.env(), []Step{
+		{Action: "fill", Ref: refOf(t, s, `textbox "Full name"`), Value: "Jordan Smith"},
+		{Action: "fill", Ref: refOf(t, s, `checkbox "I agree"`), Value: "true"},
+		{Action: "click", Name: "Continue"},
+		{Action: "press", Key: "Tab"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Pending == nil || o.Pending.Kind != policy.KindCommit {
+		t.Fatalf("the submit didn't stop at a card: %+v", o)
+	}
+	if !strings.Contains(o.Text, "1. Filled") || !strings.Contains(o.Text, "2. Filled") || !strings.Contains(o.Text, "steps from 3 on") || strings.Contains(o.Text, "same tool again") {
+		t.Errorf("report:\n%s", o.Text)
+	}
+	if strings.Count(o.Text, "Changes:") > 1 || !strings.Contains(o.Text, "Changes:") {
+		t.Errorf("want one change list for the run:\n%s", o.Text)
+	}
+	if len(r.site.Posts()) != 0 {
+		t.Fatalf("sent before the user's OK: %v", r.site.Posts())
+	}
+	var name string
+	r.eval(`document.forms[0].fullname.value`, &name)
+	if name != "Jordan Smith" {
+		t.Errorf("name: %q", name)
+	}
+	// The user says yes; the rest runs.
+	r.gate.allowed[o.Pending.Key] = true
+	o, err = r.page.Steps(r.ctx, r.env(), []Step{{Action: "click", Name: "continue"}})
+	if err != nil || o.Refused || o.Pending != nil || len(r.site.Posts()) != 1 {
+		t.Fatalf("after OK: %v %+v %v", err, o, r.site.Posts())
+	}
+}
+
+func TestStepsStopWhereThePageDiffers(t *testing.T) {
+	r := newRig(t, defaultRules())
+	r.open("/links")
+	o, _ := r.page.Steps(r.ctx, r.env(), []Step{{Action: "click", Name: "Reports"}, {Action: "click", Name: "Form page"}})
+	if !o.Refused || !strings.Contains(o.Text, `nothing named "Reports"`) || !strings.Contains(o.Text, "steps 1 to 2 weren't done") {
+		t.Errorf("missing name: %+v", o)
+	}
+	if strings.Contains(o.Text, "Travel request") {
+		t.Error("went on past a missing step")
+	}
+	o, _ = r.page.Steps(r.ctx, r.env(), make([]Step, MaxSteps+1))
+	if !o.Refused {
+		t.Error("too many steps taken")
+	}
+}
+
+func TestReadNCapsTheText(t *testing.T) {
+	r := newRig(t, defaultRules())
+	r.open("/form")
+	long, err := r.page.ReadN(r.ctx, "", 0, 100000)
+	if err != nil || strings.Contains(long, "more characters") {
+		t.Fatalf("whole read: %v\n%s", err, long)
+	}
+	short, _ := r.page.ReadN(r.ctx, "", 0, 20)
+	if !strings.Contains(short, "more characters. Call again with offset=20") {
+		t.Errorf("capped read:\n%s", short)
+	}
+}
