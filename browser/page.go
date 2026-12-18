@@ -503,6 +503,11 @@ func (p *Page) rules() *policy.Rules {
 	return p.o.Rules
 }
 
+// SiteGrant is what the agent may do on a site now: the rules, then this
+// session's answers (an Allow, or the chain a page came through) and the
+// host's remembered ones.
+func (p *Page) SiteGrant(raw string) (policy.SiteResult, policy.Grant) { return p.grant(raw) }
+
 // grant is what the agent may do on origin: the rules, then this session's
 // and the host's remembered answers.
 func (p *Page) grant(raw string) (policy.SiteResult, policy.Grant) {

@@ -125,3 +125,47 @@ func TestSignInWaitsForTheUser(t *testing.T) {
 		t.Errorf("the browser after the sign-in: %s", r.Text)
 	}
 }
+
+// A site the agent may use can ask for the user's card before the page has
+// moved there (the handshake comes first, while the page still shows the
+// address it's leaving, about:blank on a first visit); a site nobody
+// allowed can't, unless the user has the browser.
+func TestCertificateFromTheSiteBeingOpened(t *testing.T) {
+	if _, err := launch.Find(); err != nil {
+		t.Skip("no Edge or Chrome here")
+	}
+	dir := t.TempDir()
+	s, err := New(Config{Profile: Full, BrowserDir: filepath.Join(dir, "b"), BrowserHeadless: true,
+		Rules: policy.Rules{Allow: []string{"site.test"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := s.startExt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.newTab(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.pPage = p
+	s.mu.Unlock()
+	if p.URL() != "about:blank" && p.URL() != "" {
+		t.Fatalf("a new tab at %q", p.URL())
+	}
+	if !s.certificateOK("site.test", 443) {
+		t.Error("an allowed site couldn't ask for the card on the way to its page")
+	}
+	if s.certificateOK("other.test", 443) {
+		t.Error("a site nobody allowed asked for the card")
+	}
+	s.mu.Lock()
+	s.handing = true
+	s.mu.Unlock()
+	if !s.certificateOK("idp.other.test", 443) {
+		t.Error("the user's own sign-in couldn't ask for the card while they have the browser")
+	}
+}

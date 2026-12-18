@@ -377,6 +377,21 @@ func (s *Session) certificateOK(host string, port int) bool {
 			return true
 		}
 	}
+	// The site that asks is one the agent may use: the rules', the user's
+	// Allow, or the chain the page came through. A site asks for the card
+	// during the handshake, before the page has moved there, so the page's
+	// own address is still the one it left (about:blank on a first visit).
+	origin := "https://" + host
+	if port != 0 && port != 443 {
+		origin = fmt.Sprintf("https://%s:%d", host, port)
+	}
+	if hv, hg := p.SiteGrant(origin); hv.Verdict != policy.Refused && (hg == policy.GrantAct || hg == policy.GrantRead) {
+		p.MarkCardSite(hv.Origin)
+		if s.cfg.PaneHidden {
+			s.ShowBrowser()
+		}
+		return true
+	}
 	// A page through a web isolation service is checked as the site it
 	// carries, but the service's own host is the one that asks.
 	topHost := ""
