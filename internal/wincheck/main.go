@@ -73,8 +73,6 @@ func refOf(text, want string) string {
 }
 
 func main() {
-	// The local test site's names, for the sign-in window check.
-	os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--host-resolver-rules=MAP *.test 127.0.0.1")
 	testapp := flag.String("testapp", "", "path to testapp.exe")
 	skipPane := flag.Bool("skip-pane", false, "skip the pane checks")
 	flag.Parse()
@@ -191,7 +189,10 @@ func signInChecks(ctx context.Context, dir string) {
 		return
 	}
 	defer site.Close()
-	rules := policy.Rules{Allow: []string{"site.test"}, AllowHTTP: true}
+	// localtest.me is a public name for 127.0.0.1, so the window reaches
+	// the local test site without any setting for its own names.
+	const host = "site.localtest.me"
+	rules := policy.Rules{Allow: []string{host}, AllowHTTP: true}
 	var signIns atomic.Int32
 	w, err := pane.Open(ctx, pane.Options{Title: "gohelm sign-in check", DataDir: filepath.Join(dir, "pane3"),
 		AllowNavigation: func(u string, top, user bool) bool { return rules.Check(u).Verdict != policy.Refused },
@@ -215,7 +216,7 @@ func signInChecks(ctx context.Context, dir string) {
 	if err != nil {
 		return
 	}
-	o, _ := pg.Navigate(ctx, env, site.URL("site.test", "/signin-popup"))
+	o, _ := pg.Navigate(ctx, env, site.URL(host, "/signin-popup"))
 	btn := refOf(o.Text, `button "Sign in with CAC"`)
 	check(btn != "", "the portal's sign-in button", o.Text)
 	o, _ = pg.Click(ctx, env, btn, false)
