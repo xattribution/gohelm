@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -169,6 +170,7 @@ var (
 	iidDownload      = guid("{efedc989-c396-41ca-83f7-07f845a55724}")
 	iidCertRequested = guid("{d7175ba2-bcc3-11eb-8529-0242ac130003}")
 	iidTitleChanged  = guid("{f5f2b923-953e-4042-9f95-f3a118e1afd4}")
+	iidWindowClose   = guid("{5c19e9e0-092f-486b-affa-ca8231913039}")
 	iidWebView4      = guid("{20d02d59-6df2-42dc-bd06-f98a694b1302}")
 	iidWebView5      = guid("{bedb11b8-d63c-11eb-b8bc-0242ac130003}")
 	iidSettings3     = guid("{fdb5ab74-af33-4854-84f0-0a631deb5eba}")
@@ -195,6 +197,7 @@ const (
 	wvGetDevToolsReceiver  = 42
 	wvAddNewWindow         = 44
 	wvAddTitleChanged      = 46
+	wvAddWindowClose       = 59
 	wvGetDocumentTitle     = 48
 	wv4AddDownloadStarting = 75
 	wv5AddCertRequested    = 77
@@ -211,7 +214,9 @@ const (
 	navGetUserInit  = 4
 	navPutCancel    = 8
 	nwGetURI        = 3
+	nwPutNewWindow  = 4
 	nwPutHandled    = 6
+	nwGetDeferral   = 9
 	permPutState    = 7
 	dlGetOperation  = 3 // ICoreWebView2DownloadStartingEventArgs
 	dlPutCancel     = 5
@@ -315,6 +320,7 @@ type Window struct {
 	hwnd uintptr
 	ctrl unsafe.Pointer
 	wv   unsafe.Pointer
+	env  unsafe.Pointer // the window thread's: WebView2's environment, for sign-in windows
 
 	qmu   sync.Mutex
 	queue []func()
@@ -452,6 +458,7 @@ func (w *Window) thread(dll string) {
 			return 0
 		}
 		comCall(envp, 1) // kept for the window's life
+		w.env = envp
 		ctrlDone := newObj(&vtHandler, iidCtrlCompleted, func(code uintptr, ctrl unsafe.Pointer) uintptr {
 			if uint32(code) != 0 || ctrl == nil {
 				w.fail(fmt.Errorf("pane: WebView2's view didn't start (0x%x)", uint32(code)))
@@ -504,65 +511,49 @@ func (w *Window) setup(ctrl unsafe.Pointer) {
 		return
 	}
 	w.wv = wv
-	var st unsafe.Pointer
-	comCall(wv, wvGetSettings, uintptr(unsafe.Pointer(&st)))
-	if st != nil {
-		comCall(st, setPutDevTools, 0)
-		comCall(st, setPutStatusBar, 1)
-		comCall(st, setPutHostObjects, 0)
-		comCall(st, setPutWebMessage, 0)
-		var s3, s4 unsafe.Pointer
-		if comCall(st, 0, uintptr(unsafe.Pointer(&iidSettings3)), uintptr(unsafe.Pointer(&s3))) == 0 && s3 != nil {
-			comCall(s3, set3PutAccelerators, 0) // no browser shortcuts (print, save, address bar)
-			comRelease(s3)
-		}
-		if comCall(st, 0, uintptr(unsafe.Pointer(&iidSettings4)), uintptr(unsafe.Pointer(&s4))) == 0 && s4 != nil {
-			comCall(s4, set4PutPasswordSave, 0)
-			comCall(s4, set4PutAutofill, 0)
-			comRelease(s4)
-		}
-		comRelease(st)
-	}
+	settle(wv)
 	var token int64
-	navCheck := func(top bool) func(a uintptr, args unsafe.Pointer) uintptr {
-		return func(_ uintptr, ap unsafe.Pointer) uintptr {
-			var p *uint16
-			var user int32
-			comCall(ap, navGetURI, uintptr(unsafe.Pointer(&p)))
-			comCall(ap, navGetUserInit, uintptr(unsafe.Pointer(&user)))
-			u := coString(p)
-			if !w.allowNav(u, top, user != 0) {
-				comCall(ap, navPutCancel, 1)
-			}
-			return 0
-		}
-	}
 	add := func(slot int, iid windows.GUID, fn func(a uintptr, b unsafe.Pointer) uintptr) {
 		h := newObj(&vtHandler, iid, fn)
 		comCall(wv, slot, h.ptr(), uintptr(unsafe.Pointer(&token)))
 		comRel(h)
 	}
-	add(wvAddNavStarting, iidNavStarting, navCheck(true))
-	add(wvAddFrameNavStarting, iidNavStarting, navCheck(false))
+	add(wvAddNavStarting, iidNavStarting, w.navCheck(true, nil))
+	add(wvAddFrameNavStarting, iidNavStarting, w.navCheck(false, nil))
 	add(wvAddNewWindow, iidNewWindow, func(_ uintptr, ap unsafe.Pointer) uintptr {
 		var p *uint16
 		comCall(ap, nwGetURI, uintptr(unsafe.Pointer(&p)))
 		u := coString(p)
+		// A sign-in, or any new window while the user has the browser,
+		// opens as a window of its own, so it can report back to the page
+		// that opened it. Asked first: a sign-in puts the user in charge,
+		// and their sign-in may pass through a site no list names.
+		own := false
+		if w.o.SignIn != nil {
+			func() {
+				defer func() { _ = recover() }()
+				own = w.o.SignIn(u)
+			}()
+		}
+		if !own && w.o.Popups != nil {
+			func() {
+				defer func() { _ = recover() }()
+				own = w.o.Popups()
+			}()
+		}
 		if !w.allowNav(u, true, false) {
 			comCall(ap, nwPutHandled, 1)
 			return 0
 		}
-		if w.o.Popups != nil && w.o.Popups() {
-			return 0 // the user has the browser: WebView2 opens it as its own window, with its opener
+		if own {
+			w.openPopup(ap, u)
+			return 0
 		}
 		comCall(ap, nwPutHandled, 1) // never a second window while the agent works
 		w.navigate(u)
 		return 0
 	})
-	add(wvAddPermission, iidPermission, func(_ uintptr, args unsafe.Pointer) uintptr {
-		comCall(args, permPutState, 2) // DENY: camera, microphone, location, notifications, clipboard
-		return 0
-	})
+	add(wvAddPermission, iidPermission, denyPermission)
 	add(wvAddTitleChanged, iidTitleChanged, func(uintptr, unsafe.Pointer) uintptr {
 		w.refreshTitle()
 		return 0
@@ -587,6 +578,277 @@ func (w *Window) setup(ctrl unsafe.Pointer) {
 	case w.ready <- nil:
 	default:
 	}
+}
+
+// settle applies the view's settings: no DevTools window, the status bar
+// on (it shows where a link really goes), no objects or messages between
+// the page and the program, no browser shortcuts, and no saved passwords
+// or autofill.
+func settle(wv unsafe.Pointer) {
+	var st unsafe.Pointer
+	comCall(wv, wvGetSettings, uintptr(unsafe.Pointer(&st)))
+	if st != nil {
+		comCall(st, setPutDevTools, 0)
+		comCall(st, setPutStatusBar, 1)
+		comCall(st, setPutHostObjects, 0)
+		comCall(st, setPutWebMessage, 0)
+		var s3, s4 unsafe.Pointer
+		if comCall(st, 0, uintptr(unsafe.Pointer(&iidSettings3)), uintptr(unsafe.Pointer(&s3))) == 0 && s3 != nil {
+			comCall(s3, set3PutAccelerators, 0) // no browser shortcuts (print, save, address bar)
+			comRelease(s3)
+		}
+		if comCall(st, 0, uintptr(unsafe.Pointer(&iidSettings4)), uintptr(unsafe.Pointer(&s4))) == 0 && s4 != nil {
+			comCall(s4, set4PutPasswordSave, 0)
+			comCall(s4, set4PutAutofill, 0)
+			comRelease(s4)
+		}
+		comRelease(st)
+	}
+}
+
+// denyPermission refuses what a page asks for: camera, microphone,
+// location, notifications, the clipboard.
+func denyPermission(_ uintptr, args unsafe.Pointer) uintptr {
+	comCall(args, permPutState, 2) // DENY
+	return 0
+}
+
+// navCheck cancels a navigation the host's check refuses. onTop, if
+// given, hears each top-level address that goes ahead.
+func (w *Window) navCheck(top bool, onTop func(string)) func(a uintptr, args unsafe.Pointer) uintptr {
+	return func(_ uintptr, ap unsafe.Pointer) uintptr {
+		var p *uint16
+		var user int32
+		comCall(ap, navGetURI, uintptr(unsafe.Pointer(&p)))
+		comCall(ap, navGetUserInit, uintptr(unsafe.Pointer(&user)))
+		u := coString(p)
+		if !w.allowNav(u, top, user != 0) {
+			comCall(ap, navPutCancel, 1)
+		} else if onTop != nil {
+			onTop(u)
+		}
+		return 0
+	}
+}
+
+// ---- sign-in windows ----
+
+// popup is a window a page opened for the user (a sign-in): the main
+// window's settings and checks, its own window, and nothing that drives or
+// reads it. The agent's DevTools reach only the main window's page.
+type popup struct {
+	w    *Window
+	hwnd uintptr
+	ctrl unsafe.Pointer
+	wv   unsafe.Pointer
+}
+
+var popups = map[uintptr]*popup{} // by window; guarded by winMu
+
+// openPopup gives a page's new window a window of its own, so the page
+// that opened it hears back from it. Should that fail, the new window's
+// address opens in the main window instead, as any other pop-up does.
+// On the window's thread.
+func (w *Window) openPopup(args unsafe.Pointer, u string) {
+	instead := func() {
+		comCall(args, nwPutHandled, 1)
+		w.navigate(u)
+	}
+	var def unsafe.Pointer
+	if w.env == nil || comCall(args, nwGetDeferral, uintptr(unsafe.Pointer(&def))) != 0 || def == nil {
+		instead()
+		return
+	}
+	comCall(args, 1) // AddRef: kept until the view is given
+	finish := func(ok bool, pp *popup) {
+		if ok {
+			comCall(args, nwPutNewWindow, uintptr(pp.wv))
+		} else {
+			comCall(args, nwPutHandled, 1)
+		}
+		comCall(def, defComplete)
+		comRelease(def)
+		comRelease(args)
+		if !ok {
+			w.navigate(u)
+		}
+	}
+	hinst, _, _ := pGetModuleHandle.Call(0)
+	cls, _ := windows.UTF16PtrFromString(className)
+	title, _ := windows.UTF16PtrFromString(w.o.Title)
+	x, y, wd, ht := w.popupPlace()
+	hwnd, _, _ := pCreateWindowEx.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(title)), 0x00CF0000, x, y, wd, ht, w.hwnd, 0, hinst, 0)
+	if hwnd == 0 {
+		finish(false, nil)
+		return
+	}
+	pp := &popup{w: w, hwnd: hwnd}
+	winMu.Lock()
+	popups[hwnd] = pp
+	winMu.Unlock()
+	done := newObj(&vtHandler, iidCtrlCompleted, func(code uintptr, ctrl unsafe.Pointer) uintptr {
+		if uint32(code) != 0 || ctrl == nil || !pp.setup(ctrl) {
+			pDestroyWindow.Call(hwnd)
+			finish(false, nil)
+			return 0
+		}
+		finish(true, pp)
+		pShowWindow.Call(hwnd, 1) // SW_SHOWNORMAL
+		pSetForeground.Call(hwnd)
+		comCall(pp.ctrl, ctrlMoveFocus, 0)
+		return 0
+	})
+	if hr := comCall(w.env, envCreateController, hwnd, done.ptr()); hr != 0 {
+		comRel(done)
+		pDestroyWindow.Call(hwnd)
+		finish(false, nil)
+		return
+	}
+	comRel(done)
+}
+
+// popupPlace centers a sign-in window over the main window, or its owner
+// while the main window is out of sight.
+func (w *Window) popupPlace() (x, y, wd, ht uintptr) {
+	const def = 0x80000000 // CW_USEDEFAULT
+	over := w.hwnd
+	if v, _, _ := pIsWindowVisible.Call(w.hwnd); v == 0 {
+		over = w.o.Owner
+	}
+	var r struct{ l, t, r, b int32 }
+	if over == 0 {
+		return def, def, 560, 720
+	}
+	if ok, _, _ := pGetWindowRect.Call(over, uintptr(unsafe.Pointer(&r))); ok == 0 {
+		return def, def, 560, 720
+	}
+	w0, h0 := int32(560), int32(720)
+	if h := r.b - r.t; h < h0 && h > 300 {
+		h0 = h
+	}
+	cx, cy := r.l+(r.r-r.l-w0)/2, r.t+(r.b-r.t-h0)/2
+	return uintptr(cx), uintptr(cy), uintptr(w0), uintptr(h0)
+}
+
+// setup configures a sign-in window's view like the main one, with its
+// address's host in its title, since it has no address bar. On the
+// window's thread.
+func (pp *popup) setup(ctrl unsafe.Pointer) bool {
+	comCall(ctrl, 1)
+	pp.ctrl = ctrl
+	var wv unsafe.Pointer
+	comCall(ctrl, ctrlGetCoreWebView, uintptr(unsafe.Pointer(&wv)))
+	if wv == nil {
+		return false
+	}
+	pp.wv = wv
+	w := pp.w
+	settle(wv)
+	var token int64
+	add := func(slot int, iid windows.GUID, fn func(a uintptr, b unsafe.Pointer) uintptr) {
+		h := newObj(&vtHandler, iid, fn)
+		comCall(wv, slot, h.ptr(), uintptr(unsafe.Pointer(&token)))
+		comRel(h)
+	}
+	add(wvAddNavStarting, iidNavStarting, w.navCheck(true, pp.titleFor))
+	add(wvAddFrameNavStarting, iidNavStarting, w.navCheck(false, nil))
+	add(wvAddNewWindow, iidNewWindow, func(_ uintptr, ap unsafe.Pointer) uintptr {
+		// No windows from a sign-in window: its new window opens in it.
+		var p *uint16
+		comCall(ap, nwGetURI, uintptr(unsafe.Pointer(&p)))
+		u := coString(p)
+		comCall(ap, nwPutHandled, 1)
+		if w.allowNav(u, true, false) {
+			np, _ := windows.UTF16PtrFromString(u)
+			comCall(pp.wv, wvNavigate, uintptr(unsafe.Pointer(np)))
+		}
+		return 0
+	})
+	add(wvAddPermission, iidPermission, denyPermission)
+	add(wvAddWindowClose, iidWindowClose, func(uintptr, unsafe.Pointer) uintptr {
+		pPostMessage.Call(pp.hwnd, 0x0010, 0, 0) // the page closed itself: WM_CLOSE
+		return 0
+	})
+	var wv4, wv5 unsafe.Pointer
+	if comCall(wv, 0, uintptr(unsafe.Pointer(&iidWebView4)), uintptr(unsafe.Pointer(&wv4))) == 0 && wv4 != nil {
+		h := newObj(&vtHandler, iidDownload, func(_ uintptr, args unsafe.Pointer) uintptr {
+			comCall(args, dlPutCancel, 1) // a sign-in window downloads nothing
+			return 0
+		})
+		comCall(wv4, wv4AddDownloadStarting, h.ptr(), uintptr(unsafe.Pointer(&token)))
+		comRel(h)
+		comRelease(wv4)
+	}
+	if comCall(wv, 0, uintptr(unsafe.Pointer(&iidWebView5)), uintptr(unsafe.Pointer(&wv5))) == 0 && wv5 != nil {
+		h := newObj(&vtHandler, iidCertRequested, w.onCertificate)
+		comCall(wv5, wv5AddCertRequested, h.ptr(), uintptr(unsafe.Pointer(&token)))
+		comRel(h)
+		comRelease(wv5)
+	}
+	pp.resize()
+	comCall(ctrl, ctrlPutIsVisible, 1)
+	return true
+}
+
+// titleFor names the window for the host it's on: "Browser — sign in at
+// login.example.mil".
+func (pp *popup) titleFor(u string) {
+	host := u
+	if pu, err := url.Parse(u); err == nil && pu.Hostname() != "" {
+		host = pu.Hostname()
+	}
+	t, _ := windows.UTF16PtrFromString(pp.w.o.Title + " — sign in at " + host)
+	pSetWindowText.Call(pp.hwnd, uintptr(unsafe.Pointer(t)))
+}
+
+func (pp *popup) resize() {
+	if pp.ctrl == nil {
+		return
+	}
+	var r rect
+	pGetClientRect.Call(pp.hwnd, uintptr(unsafe.Pointer(&r)))
+	comCall(pp.ctrl, ctrlPutBounds, uintptr(unsafe.Pointer(&r)))
+}
+
+func (pp *popup) close() {
+	if pp.ctrl != nil {
+		comCall(pp.ctrl, ctrlClose)
+		comRelease(pp.ctrl)
+		pp.ctrl = nil
+	}
+	if pp.wv != nil {
+		comRelease(pp.wv)
+		pp.wv = nil
+	}
+}
+
+func (pp *popup) proc(hwnd, m, wParam, lParam uintptr) uintptr {
+	switch uint32(m) {
+	case 0x0005: // WM_SIZE
+		pp.resize()
+		return 0
+	case 0x0003: // WM_MOVE
+		if pp.ctrl != nil {
+			comCall(pp.ctrl, ctrlNotifyMoved)
+		}
+	case 0x0007: // WM_SETFOCUS
+		if pp.ctrl != nil {
+			comCall(pp.ctrl, ctrlMoveFocus, 0)
+		}
+		return 0
+	case 0x0010: // WM_CLOSE
+		pp.close()
+		pDestroyWindow.Call(hwnd)
+		return 0
+	case 0x0002: // WM_DESTROY: closed, or its main window closed
+		pp.close()
+		winMu.Lock()
+		delete(popups, hwnd)
+		winMu.Unlock()
+		return 0
+	}
+	r, _, _ := pDefWindowProc.Call(hwnd, m, wParam, lParam)
+	return r
 }
 
 // onDownload asks the host where a download goes, if anywhere, and saves
@@ -778,7 +1040,11 @@ func (w *Window) runQueue() {
 func wndProc(hwnd, m, wParam, lParam uintptr) uintptr {
 	winMu.Lock()
 	w := panes[hwnd]
+	pp := popups[hwnd]
 	winMu.Unlock()
+	if w == nil && pp != nil {
+		return pp.proc(hwnd, m, wParam, lParam)
+	}
 	if w == nil {
 		r, _, _ := pDefWindowProc.Call(hwnd, m, wParam, lParam)
 		return r
@@ -924,6 +1190,12 @@ type transport Window
 
 func (t *transport) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	w := (*Window)(t)
+	// The page in this window and nothing else: never the browser as a
+	// whole, another target (a sign-in pop-up) or the cookies and stored
+	// data the user's sign-ins left.
+	if cdp.Refused(method) || strings.HasPrefix(method, "Target.") || strings.HasPrefix(method, "Browser.") || strings.HasPrefix(method, "SystemInfo.") {
+		return nil, fmt.Errorf("%w: %s", cdp.ErrRefusedMethod, method)
+	}
 	pj := "{}"
 	if params != nil {
 		b, err := json.Marshal(params)

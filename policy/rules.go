@@ -50,6 +50,22 @@ type Rules struct {
 	// one is checked as the address it carries, so allowing example.org
 	// covers it; the service's own pages are checked as themselves.
 	Isolation []string `json:"isolation,omitempty"`
+	// SignIn lists the organization's own sign-in hosts, beyond the
+	// well-known services (IdentityProvider): a page's pop-up to one
+	// opens as a window of its own for the user to sign in. It never lets
+	// the agent open or read such a host.
+	SignIn []string `json:"sign_in,omitempty"`
+}
+
+// SignInHost says whether u's host is a sign-in service: a well-known one
+// or one the rules list in SignIn.
+func (r *Rules) SignInHost(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return IdentityProvider(host) || matchAny(r.SignIn, strings.ToLower(u.Scheme), host, u.Port())
 }
 
 // Unwrap is the address an isolation service's address carries (Rules.

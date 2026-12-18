@@ -9,7 +9,12 @@
 // password saving and autofill off, and permission prompts refused.
 // Downloads are refused unless the host's Download check gives them a
 // path, and pop-ups open in the same window after the host checks them,
-// except while the host says the user has the browser (Popups). When a site asks for the user's certificate (CAC), the host
+// except a sign-in (SignIn) and while the host says the user has the
+// browser (Popups). Those open as windows of their own with the same
+// settings and checks as this one (navigation, frames, permissions,
+// downloads refused, certificates), never DevTools, host objects or web
+// messages; the agent's DevTools reach only the main window's page. When
+// a site asks for the user's certificate (CAC), the host
 // decides whether the site may ask; if yes, WebView2 shows its own picker
 // and Windows its own PIN prompt. gohelm never chooses a certificate and
 // never sees a PIN.
@@ -51,6 +56,12 @@ type Options struct {
 	// browser, so a sign-in that reports back to the page that opened it
 	// can finish. Otherwise new windows open in this one.
 	Popups func() bool
+	// SignIn says whether a page's new window is a sign-in the user does
+	// themselves (an Okta, Microsoft or "Sign in with CAC" pop-up): it
+	// opens as a window of its own, with the same checks as this one, and
+	// the host hands the browser to the user. It runs on the window's
+	// thread and must answer quickly.
+	SignIn func(url string) bool
 }
 
 // ErrUnsupported is returned where WebView2 isn't available.

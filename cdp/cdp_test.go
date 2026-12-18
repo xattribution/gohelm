@@ -145,3 +145,18 @@ func TestPipeFraming(t *testing.T) {
 		t.Error("NUL accepted")
 	}
 }
+
+// Cookies and stored site data never leave the browser through gohelm.
+func TestCookiesAndStorageAreRefused(t *testing.T) {
+	for _, m := range []string{"Network.getAllCookies", "Network.getCookies", "Network.setCookie", "Storage.getCookies", "Storage.clearDataForOrigin",
+		"IndexedDB.requestData", "DOMStorage.getDOMStorageItems", "CacheStorage.requestEntries", "Network.getResponseBody", "Fetch.getResponseBody"} {
+		if !Refused(m) {
+			t.Errorf("%s isn't refused", m)
+		}
+	}
+	for _, m := range []string{"Page.navigate", "DOM.getDocument", "Fetch.continueRequest", "Accessibility.getFullAXTree", "Network.enable"} {
+		if Refused(m) {
+			t.Errorf("%s is refused", m)
+		}
+	}
+}

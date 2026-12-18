@@ -28,6 +28,34 @@ type Transport interface {
 	Close() error
 }
 
+// ErrRefusedMethod is returned for a command gohelm never sends: one that
+// reads or changes the browser's cookies or stored data. Sign-ins live in
+// the browser and stay there; nothing in gohelm can hand them out.
+var ErrRefusedMethod = errors.New("cdp: gohelm never sends this command")
+
+// refusedMethods read or change cookies and stored site data.
+var refusedMethods = map[string]bool{
+	"Network.getCookies": true, "Network.getAllCookies": true, "Network.setCookie": true, "Network.setCookies": true,
+	"Network.deleteCookies": true, "Network.clearBrowserCookies": true, "Network.getResponseBody": true,
+	"Network.getRequestPostData": true, "Network.replayXHR": true, "Network.setExtraHTTPHeaders": true,
+	"Fetch.getResponseBody": true,
+}
+
+// Refused says whether gohelm never sends method: cookies, stored site
+// data (the Storage, IndexedDB, CacheStorage and DOMStorage domains) and
+// the response bodies a sign-in carries.
+func Refused(method string) bool {
+	if refusedMethods[method] {
+		return true
+	}
+	for _, d := range []string{"Storage.", "IndexedDB.", "CacheStorage.", "DOMStorage.", "Audits."} {
+		if len(method) > len(d) && method[:len(d)] == d {
+			return true
+		}
+	}
+	return false
+}
+
 // ErrClosed is returned by calls on a transport that has closed.
 var ErrClosed = errors.New("cdp: connection closed")
 
@@ -180,6 +208,9 @@ func (c *Conn) Close() error {
 }
 
 func (c *Conn) call(ctx context.Context, session, method string, params any) (json.RawMessage, error) {
+	if Refused(method) {
+		return nil, fmt.Errorf("%w: %s", ErrRefusedMethod, method)
+	}
 	id := c.nextID.Add(1)
 	ch := make(chan message, 1)
 	c.mu.Lock()

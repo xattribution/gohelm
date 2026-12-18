@@ -26,6 +26,7 @@ import (
 	"github.com/xattribution/gohelm"
 	"github.com/xattribution/gohelm/browser"
 	"github.com/xattribution/gohelm/desktop"
+	"github.com/xattribution/gohelm/internal/testsite"
 	"github.com/xattribution/gohelm/pane"
 	"github.com/xattribution/gohelm/policy"
 )
@@ -72,6 +73,8 @@ func refOf(text, want string) string {
 }
 
 func main() {
+	// The local test site's names, for the sign-in window check.
+	os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--host-resolver-rules=MAP *.test 127.0.0.1")
 	testapp := flag.String("testapp", "", "path to testapp.exe")
 	skipPane := flag.Bool("skip-pane", false, "skip the pane checks")
 	flag.Parse()
@@ -81,6 +84,7 @@ func main() {
 	defer os.RemoveAll(dir)
 	if !*skipPane {
 		paneChecks(ctx, dir)
+		signInChecks(ctx, dir)
 	}
 	if *testapp != "" {
 		desktopChecks(ctx, *testapp)
@@ -175,6 +179,57 @@ func paneChecks(ctx context.Context, dir string) {
 	w.Close()
 	time.Sleep(300 * time.Millisecond)
 	check(closed.Load(), "the pane reports closing")
+}
+
+// signInChecks: a sign-in pop-up opens as a window of its own, reports
+// back to the page that opened it and closes itself, and the agent's
+// DevTools never reach cookies or another target.
+func signInChecks(ctx context.Context, dir string) {
+	site, err := testsite.Start()
+	check(err == nil, "test site starts", err)
+	if err != nil {
+		return
+	}
+	defer site.Close()
+	rules := policy.Rules{Allow: []string{"site.test"}, AllowHTTP: true}
+	var signIns atomic.Int32
+	w, err := pane.Open(ctx, pane.Options{Title: "gohelm sign-in check", DataDir: filepath.Join(dir, "pane3"),
+		AllowNavigation: func(u string, top, user bool) bool { return rules.Check(u).Verdict != policy.Refused },
+		SignIn: func(u string) bool {
+			if policy.LooksLikeSignIn(u) {
+				signIns.Add(1)
+				return true
+			}
+			return false
+		}})
+	check(err == nil, "sign-in check pane opens", err)
+	if err != nil {
+		return
+	}
+	defer w.Close()
+	w.Show()
+	g := &gate{approved: map[string]bool{}}
+	env := policy.Env{Gate: g}
+	pg, err := browser.Attach(ctx, w.Transport(), browser.Options{Rules: &rules})
+	check(err == nil, "sign-in check page attaches", err)
+	if err != nil {
+		return
+	}
+	o, _ := pg.Navigate(ctx, env, site.URL("site.test", "/signin-popup"))
+	btn := refOf(o.Text, `button "Sign in with CAC"`)
+	check(btn != "", "the portal's sign-in button", o.Text)
+	o, _ = pg.Click(ctx, env, btn, false)
+	time.Sleep(2500 * time.Millisecond)
+	check(signIns.Load() == 1, "the pop-up is asked about as a sign-in", signIns.Load())
+	check(strings.Contains(pg.URL(), "/signin-popup"), "the page that opened it stays in the main window", pg.URL())
+	s, _ := pg.Snapshot(ctx, browser.SnapOptions{})
+	check(s != nil && s.Title == "Signed in", "the sign-in window reported back to its opener and closed", s)
+	_, err = w.Transport().Call(ctx, "Network.getAllCookies", nil)
+	check(err != nil, "the window's DevTools refuse to hand out cookies", err)
+	_, err = w.Transport().Call(ctx, "Target.getTargets", nil)
+	check(err != nil, "the window's DevTools never reach another target", err)
+	_, err = w.Transport().Call(ctx, "Storage.getCookies", nil)
+	check(err != nil, "the window's DevTools refuse stored data", err)
 }
 
 func desktopChecks(ctx context.Context, testapp string) {

@@ -127,6 +127,10 @@ type Session struct {
 	handing bool
 	// handSeq counts finished hand-overs, so each new one gets its own card.
 	handSeq int
+	// signIn is the host of a sign-in window a page opened (pane.SignIn),
+	// until the user is done with it: the user has the browser meanwhile,
+	// and the agent's only step is browser_hand_over.
+	signIn string
 }
 
 // download is one file a page downloaded, until browser_save takes it.
@@ -282,11 +286,60 @@ func (s *Session) openPane(ctx context.Context) (PaneHandle, error) {
 			defer s.mu.Unlock()
 			return s.handing
 		},
+		SignIn: s.signInPopup,
 	})
 	if err != nil {
 		return nil, err
 	}
 	return w, nil
+}
+
+// signInPopup says whether a page's pop-up is a sign-in for the user to
+// do in a window of its own: an address that looks like a sign-in step
+// (policy.LooksLikeSignIn) on a site the rules allow, the user allowed, a
+// well-known sign-in service or one the rules list (Rules.SignIn). Never a
+// site the rules block or gohelm never opens, and never an unknown host
+// that merely has "login" in its address: that's a pop-up like any other,
+// checked in the main window. A sign-in puts the user in charge of the
+// browser at once, so their sign-in may pass through a site no list names,
+// as it may during a hand-over. On the window's thread.
+func (s *Session) signInPopup(u string) bool {
+	r := s.Rules()
+	v := r.Check(u)
+	if v.Verdict == policy.Refused && !v.Unlisted || !policy.LooksLikeSignIn(u) {
+		return false
+	}
+	known := v.Verdict == policy.Allowed || v.Verdict == policy.ReadOnly || r.SignInHost(u)
+	if !known && s.cfg.Consent != nil && v.Origin != "" {
+		g := s.cfg.Consent.Site(v.Origin)
+		known = g == policy.GrantAct || g == policy.GrantRead
+	}
+	if !known {
+		return false
+	}
+	s.mu.Lock()
+	s.signIn, s.handing = v.Host, true
+	h := s.pane
+	s.mu.Unlock()
+	if h != nil {
+		h.Show() // the sign-in window opens over it
+	}
+	return true
+}
+
+// endSignIn ends a sign-in the user declined or nobody can do: the agent
+// may use the browser again, and the user no longer has it.
+func (s *Session) endSignIn() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signIn != "" {
+		s.signIn, s.handing = "", false
+	}
+}
+
+// signInReason is the hand-over a sign-in window waits for.
+func signInReason(host string) string {
+	return "Sign in to " + host + " in the window that opened, then select I'm done."
 }
 
 // certificateOK lets a site ask for the user's certificate only when it's
@@ -425,6 +478,9 @@ func (s *Session) CloseBrowser(where string) {
 		s.ext, s.tabs, s.cur = nil, nil, nil
 	}
 	s.owner = ""
+	if where == "pane" {
+		s.signIn, s.handing = "", false
+	}
 	s.mu.Unlock()
 	if p != nil {
 		p.Close()

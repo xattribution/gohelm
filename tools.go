@@ -139,10 +139,24 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 	if err != nil {
 		return Result{Text: "Not done: " + err.Error(), Refused: true}, nil
 	}
+	s.mu.Lock()
+	signIn := s.signIn
+	s.mu.Unlock()
+	if signIn != "" && ctx.Value(handOverCall{}) == nil {
+		// The user is signing in: nothing else happens in the browser
+		// until they're done.
+		return Result{Text: "Not done: " + signInNote(signIn), Summary: "Waiting for your sign-in", Refused: true}, nil
+	}
 	s.status(s.cfg.WorkingStatus)
 	defer s.status("")
 	before := s.downloadCount()
 	res, err := fn(pg)
+	s.mu.Lock()
+	signIn = s.signIn
+	s.mu.Unlock()
+	if err == nil && signIn != "" && ctx.Value(handOverCall{}) == nil {
+		res.Text += "\n" + signInNote(signIn)
+	}
 	if err == nil {
 		// An address that's a download aborts its navigation, and the
 		// window may hear about the download a moment later.
@@ -159,6 +173,7 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 		// they answer it: the window comes to the front for them.
 		handing := res.Pending != nil && res.Pending.Kind == policy.KindHandOver
 		s.mu.Lock()
+		handing = handing || s.signIn != "" // a sign-in window is the user's until they're done
 		was := s.handing
 		s.handing = handing
 		s.mu.Unlock()
@@ -169,6 +184,15 @@ func (s *Session) with(ctx context.Context, env policy.Env, where string, fn fun
 		}
 	}
 	return res, err
+}
+
+// handOverCall marks the context of browser_hand_over, the one step the
+// agent may take while a sign-in window is open.
+type handOverCall struct{}
+
+// signInNote tells the agent a page opened a sign-in window.
+func signInNote(host string) string {
+	return fmt.Sprintf("The page opened a sign-in window for %s, and it's the user's: never type into it or read it. Call browser_hand_over now with the reason %q; nothing else works in the browser until they're done.", host, signInReason(host))
 }
 
 const refDesc = "An element's ref from the latest snapshot, such as e12."
@@ -369,6 +393,7 @@ func (s *Session) toolHandOver() Tool {
 		Params:      map[string]any{"reason": p("string", "What the user should do, in one sentence.")},
 		Required:    []string{"reason"},
 		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
+			ctx = context.WithValue(ctx, handOverCall{}, true)
 			return s.with(ctx, env, "", func(pg *browser.Page) (Result, error) {
 				reason := a.Str("reason")
 				// One card for one hand-over, wherever the user's steps take
@@ -388,6 +413,7 @@ func (s *Session) toolHandOver() Tool {
 				case ans == policy.Done || ans == policy.Allow:
 					s.mu.Lock()
 					s.handSeq++
+					s.signIn = ""
 					s.mu.Unlock()
 					pg.HandedBack()
 					snap, err := pg.Snapshot(ctx, browser.SnapOptions{})
@@ -400,8 +426,10 @@ func (s *Session) toolHandOver() Tool {
 					}
 					return Result{Text: "The user is done. The page now:\n" + snap.Text, Summary: "You finished in the browser"}, nil
 				case ans == policy.CannotAsk:
+					s.endSignIn()
 					return Result{Text: "Not done: nobody can do this in this run. Say in the answer what the user needs to do.", Refused: true}, nil
 				}
+				s.endSignIn()
 				return Result{Text: "The user didn't do it. Don't try another way; say so in the answer.", Summary: "You declined", Refused: true}, nil
 			})
 		}}

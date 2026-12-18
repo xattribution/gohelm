@@ -118,3 +118,22 @@ func TestMakeKeyStable(t *testing.T) {
 		t.Error("key")
 	}
 }
+
+func TestLooksLikeSignIn(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://login.example.mil/":            true,
+		"https://example.mil/sign-in":           true,
+		"https://example.mil/auth/realms/x":     true,
+		"https://example.mil/cac":               true,
+		"https://example.mil/saml2/sso":         true,
+		"https://x.okta.com/":                   true,
+		"https://example.mil/author/notes":      false,
+		"https://example.mil/reports/loginsxyz": false,
+		"https://example.mil/blog":              false,
+		"not a url":                             false,
+	} {
+		if got := LooksLikeSignIn(u); got != want {
+			t.Errorf("%s: %v", u, got)
+		}
+	}
+}
