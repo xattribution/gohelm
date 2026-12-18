@@ -308,7 +308,7 @@ func (s *Session) ReadWhole(ctx context.Context, env policy.Env, ref string, cha
 
 func (s *Session) toolClick() Tool {
 	return Tool{Name: "browser_click", Label: "Clicked in the browser", Outside: true, Changes: true,
-		Description: "Click an element by its ref. Clicks that send, submit, buy, delete, sign or agree wait for the user's OK; so does anything the page tries to send after a click. A sign-in button for a CAC or PIV card, Okta FastPass or another smart card is yours to click: Windows then shows the user its certificate picker and PIN prompt, which are theirs to answer. Returns what changed on the page.",
+		Description: "Click an element by its ref. Clicks that send, submit, buy, delete, sign or agree wait for the user's OK; so does anything the page tries to send after a click. A sign-in button for a smart card (a PIV card, say) or Okta FastPass is yours to click: Windows then shows the user its certificate picker and PIN prompt, which are theirs to answer. Returns what changed on the page.",
 		Params:      map[string]any{"ref": p("string", refDesc), "double": p("boolean", "Double-click.")},
 		Required:    []string{"ref"},
 		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
@@ -391,7 +391,7 @@ func (s *Session) toolDialog() Tool {
 
 func (s *Session) toolHandOver() Tool {
 	return Tool{Name: "browser_hand_over", Label: "Asked you to do something in the browser", Outside: true,
-		Description: "Ask the user to do something in the browser window themselves: type a password, PIN or code into the page, choose a file, pass a check, or anything you may not do. Not for a sign-in with a CAC or PIV card, Okta FastPass or another smart card: click its button yourself with browser_click, and the user only answers Windows' certificate and PIN prompts. Hand over a sign-in only when it needs something typed into the page, or when clicking it didn't work. Say plainly what and why. When they're done, you get a new snapshot.",
+		Description: "Ask the user to do something in the browser window themselves: type a password, PIN or code into the page, choose a file, pass a check, or anything you may not do. Not for a sign-in with a smart card (a PIV card, say) or Okta FastPass: click its button yourself with browser_click, and the user only answers Windows' certificate and PIN prompts. Hand over a sign-in only when it needs something typed into the page, or when clicking it didn't work. Say plainly what and why. When they're done, you get a new snapshot.",
 		Params:      map[string]any{"reason": p("string", "What the user should do, in one sentence.")},
 		Required:    []string{"reason"},
 		Run: func(ctx context.Context, env policy.Env, a Args) (Result, error) {
