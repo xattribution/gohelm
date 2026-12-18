@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 	"sync"
@@ -246,7 +247,7 @@ func (p *Page) listen() {
 		// A page that ends up somewhere it may not be (a redirect the checks
 		// missed, a service worker, the back-forward cache) is left blank.
 		if v := p.rules().Check(u); v.Verdict == policy.Refused && u != "about:blank" && !(v.Unlisted && p.o.UserHas != nil && p.o.UserHas()) {
-			go p.t.Call(context.Background(), "Page.navigate", map[string]any{"url": "about:blank"})
+			go p.leaveFor(v.Host, v.Reason)
 			p.note("Left " + v.Host + ": " + v.Reason + ".")
 		}
 	})
@@ -795,4 +796,32 @@ func shortURL(raw string) string {
 		}
 	}
 	return policy.ShortPageText(s, 160)
+}
+
+// leaveFor leaves a page that went somewhere it may not be, and puts a
+// short note on the blank page in its place, so a person who looks at the
+// window sees why rather than a white page.
+func (p *Page) leaveFor(host, reason string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := p.t.Call(ctx, "Page.navigate", map[string]any{"url": "about:blank"}); err != nil {
+		return
+	}
+	for i := 0; i < 20; i++ {
+		time.Sleep(100 * time.Millisecond)
+		p.mu.Lock()
+		u, f := p.url, p.mainFrame
+		p.mu.Unlock()
+		if u == "about:blank" && f != "" {
+			p.t.Call(ctx, "Page.setDocumentContent", map[string]any{"frameId": f, "html": leftNote(host, reason)})
+			return
+		}
+	}
+}
+
+// leftNote is the page shown where a page was left.
+func leftNote(host, reason string) string {
+	return `<!doctype html><meta charset="utf-8"><title>Stopped</title><body style="font:15px/1.5 system-ui,sans-serif;margin:48px;color:#1b1f24;background:#fff">` +
+		`<p style="font-weight:600;margin:0 0 6px">This window stopped before ` + html.EscapeString(host) + `</p>` +
+		`<p style="margin:0;color:#59636e">` + html.EscapeString(reason) + `. The chat says what happens next.</p></body>`
 }

@@ -45,6 +45,8 @@ var (
 	pGetWindowRect   = user32.NewProc("GetWindowRect")
 	pSetWindowPos    = user32.NewProc("SetWindowPos")
 	pIsWindowVisible = user32.NewProc("IsWindowVisible")
+	pMonitorFromWnd  = user32.NewProc("MonitorFromWindow")
+	pGetMonitorInfo  = user32.NewProc("GetMonitorInfoW")
 	pPostMessage     = user32.NewProc("PostMessageW")
 	pGetMessage      = user32.NewProc("GetMessageW")
 	pTranslate       = user32.NewProc("TranslateMessage")
@@ -1111,9 +1113,10 @@ func (w *Window) Show() {
 	})
 }
 
-// place puts the window over its owner's right side the first time it
-// shows, the way a side panel opens: as tall as the owner and most of its
-// width, so the host stays in sight beside it. On the window's thread.
+// place puts the window beside its owner the first time it shows, where
+// the screen has room for it, so the host's window stays in sight: to its
+// right, else to its left, else over the owner's right edge, smaller than
+// the owner. On the window's thread.
 func (w *Window) place() {
 	if w.placed || w.o.Owner == 0 {
 		return
@@ -1130,13 +1133,40 @@ func (w *Window) place() {
 	if ow < 400 || oh < 300 {
 		return
 	}
-	wd := ow * 3 / 5
-	if wd < 640 {
-		wd = min(640, ow)
+	wd, ht := ow*2/5, oh*4/5
+	x, y := r.r-wd, r.t+(oh-ht)/2
+	if wl, wt, wr, wb, ok := workArea(w.o.Owner); ok {
+		ht = min(oh, wb-wt)
+		switch {
+		case wr-r.r >= wd:
+			x, y = r.r, max(wt, r.t)
+		case r.l-wl >= wd:
+			x, y = r.l-wd, max(wt, r.t)
+		default:
+			ht = oh * 4 / 5
+		}
 	}
-	x := r.r - wd
 	const noZorder = 0x0004 | 0x0010 // SWP_NOZORDER | SWP_NOACTIVATE
-	pSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(r.t), uintptr(wd), uintptr(oh), noZorder)
+	pSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(wd), uintptr(ht), noZorder)
+}
+
+// workArea is the screen space of the monitor a window is on, without the
+// taskbar.
+func workArea(hwnd uintptr) (l, t, r, b int32, ok bool) {
+	mon, _, _ := pMonitorFromWnd.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	if mon == 0 {
+		return
+	}
+	var mi struct {
+		size      uint32
+		mon, work struct{ l, t, r, b int32 }
+		flags     uint32
+	}
+	mi.size = uint32(unsafe.Sizeof(mi))
+	if got, _, _ := pGetMonitorInfo.Call(mon, uintptr(unsafe.Pointer(&mi))); got == 0 {
+		return
+	}
+	return mi.work.l, mi.work.t, mi.work.r, mi.work.b, true
 }
 
 // Hide takes the window out of sight; the page goes on loading and

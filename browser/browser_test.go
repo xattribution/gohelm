@@ -393,6 +393,12 @@ func TestNavigationRules(t *testing.T) {
 	if strings.Contains(s2, "never see this") {
 		t.Errorf("blocked content shown:\n%s", s2)
 	}
+	// A page left for somewhere it may not be says why, never a white page.
+	r.open("/links")
+	r.page.leaveFor("blocked.test", "<b>it's</b> on the block list")
+	if s3 := r.snap(SnapOptions{All: true}); !strings.Contains(s3, "This window stopped before blocked.test") || !strings.Contains(s3, "<b>it's</b> on the block list") || r.page.URL() != "about:blank" {
+		t.Errorf("the note in its place (%s):\n%s", r.page.URL(), s3)
+	}
 	// A link to a blocked site doesn't open it.
 	r.open("/links")
 	s = r.snap(SnapOptions{})

@@ -189,10 +189,17 @@ func (s *Session) claim(owner string) error {
 // Release lets another owner use the session.
 func (s *Session) Release(owner string) {
 	s.mu.Lock()
-	if s.owner == owner {
+	released := s.owner == owner
+	if released {
 		s.owner = ""
 	}
+	handing := s.handing
 	s.mu.Unlock()
+	// The agent's work is over (an answer ended, done or failed): a window
+	// the host keeps hidden goes out of sight again unless the user has it.
+	if released && !handing {
+		s.hideIfHidden()
+	}
 }
 
 // page returns the page the browser tools work on, opening the pane (or,
@@ -235,7 +242,9 @@ func (s *Session) panePage(ctx context.Context) (*browser.Page, error) {
 		default:
 			p, h := s.pPage, s.pane
 			s.mu.Unlock()
-			h.Show()
+			if !s.cfg.PaneHidden {
+				h.Show()
+			}
 			return p, nil
 		}
 	}
