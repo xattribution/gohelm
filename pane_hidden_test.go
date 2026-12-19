@@ -57,3 +57,26 @@ func TestReleaseHidesAHiddenPane(t *testing.T) {
 		t.Errorf("hid a window the host shows")
 	}
 }
+
+// A window that came up for a certificate goes out of sight as soon as the
+// page commits a new document (the PIN is in), but not while the user has
+// the browser, and a commit with no certificate changes nothing.
+func TestCommitAfterCertificateHides(t *testing.T) {
+	s, _ := New(Config{Profile: Pane, PaneHidden: true, PaneDir: t.TempDir()})
+	p := &countPane{done: make(chan struct{})}
+	s.pane = p
+	s.afterCommit("https://example.test/")
+	if p.hides != 0 {
+		t.Fatalf("hid with no certificate asked")
+	}
+	s.certUp = true
+	s.afterCommit("https://sso.example.test/next")
+	if p.hides != 1 || s.certUp {
+		t.Fatalf("hides %d, certUp %v after the PIN", p.hides, s.certUp)
+	}
+	s.certUp, s.handing = true, true
+	s.afterCommit("https://example.test/app")
+	if p.hides != 1 {
+		t.Errorf("hid while the user has the browser")
+	}
+}

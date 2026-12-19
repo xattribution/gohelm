@@ -130,11 +130,32 @@ type Critic interface {
 
 // ShortPageText cuts page text for a Proposal or a card.
 func ShortPageText(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(DropIcons(s)), " ")
 	if r := []rune(s); len(r) > n {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+// DropIcons takes out the characters icon fonts draw as pictures (Unicode's
+// private use areas, where Font Awesome and the like put theirs: "\uf019
+// Download" reads "Download") and zero-width ones, so names and page text
+// read as the words a person sees.
+func DropIcons(s string) string {
+	if !strings.ContainsFunc(s, isIconRune) {
+		return s
+	}
+	s = strings.Map(func(r rune) rune {
+		if isIconRune(r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func isIconRune(r rune) bool {
+	return r >= 0xE000 && r <= 0xF8FF || r >= 0xF0000 && r <= 0x10FFFD || r >= 0x200B && r <= 0x200D || r == 0xFEFF
 }
 
 // Grant is a remembered decision about a site.

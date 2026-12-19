@@ -744,3 +744,66 @@ func TestReadNCapsTheText(t *testing.T) {
 		t.Errorf("capped read:\n%s", short)
 	}
 }
+
+// An icon font's character isn't part of a name, and a click on a control
+// inside other clickable markup goes to the innermost element with its
+// name, not to whatever sits in the middle of the outer one.
+func TestNestedButtonsAndIconNames(t *testing.T) {
+	r := newRig(t, defaultRules())
+	r.open("/nested")
+	s := r.snap(SnapOptions{})
+	if strings.ContainsRune(s, '\uf019') || !strings.Contains(s, `link "Download"`) {
+		t.Fatalf("names keep the icon's character:\n%s", s)
+	}
+	o, err := r.page.Click(r.ctx, r.env(), refOf(t, s, `button "Download"`), false)
+	if err != nil || o.Refused || o.Pending != nil {
+		t.Fatalf("click: %v %+v", err, o)
+	}
+	var title string
+	r.eval("document.title", &title)
+	if title != "download" {
+		t.Fatalf("the click landed on %q", title)
+	}
+}
+
+// Allow on this site covers every later send of that site in the session,
+// whatever its address or the step that caused it.
+func TestAllowOnThisSiteCoversTheSite(t *testing.T) {
+	r := newRig(t, defaultRules())
+	r.open("/sends")
+	s := r.snap(SnapOptions{})
+	more := refOf(t, s, `button "Load more"`)
+	o, _ := r.page.Click(r.ctx, r.env(), more, false)
+	if o.Pending == nil || o.Pending.Kind != policy.KindSend {
+		t.Fatalf("no send question: %+v", o)
+	}
+	key := o.Pending.Key
+	r.gate.answer = func(a policy.Ask) policy.Answer {
+		if a.Key == key {
+			return policy.AllowSite
+		}
+		return policy.Pending
+	}
+	if o, _ = r.page.Click(r.ctx, r.env(), more, false); o.Pending != nil || len(r.site.Posts()) != 1 {
+		t.Fatalf("allowed send: %+v posts=%v", o, r.site.Posts())
+	}
+	n := len(r.gate.asks)
+	search := refOf(t, r.snap(SnapOptions{}), `textbox "Search"`)
+	r.page.Fill(r.ctx, r.env(), []FieldValue{{search, "travel"}})
+	o, _ = r.page.Press(r.ctx, r.env(), "Enter", search)
+	time.Sleep(300 * time.Millisecond)
+	if o.Pending != nil || len(r.site.Posts()) != 2 || len(r.gate.asks) != n {
+		t.Fatalf("another send on the site asked again: %+v posts=%v asks=%v", o, r.site.Posts(), r.gate.kinds()[n:])
+	}
+}
+
+func TestSendApprovalsCoverTheSite(t *testing.T) {
+	p := &Page{sendOK: map[string]bool{}}
+	p.allowSendsLocked("www.myvector.example.mil")
+	for host, want := range map[string]bool{"myvector.example.mil": true, "www.myvector.example.mil": true, "api.myvector.example.mil": true,
+		"example.mil": false, "other.example.mil": false, "myvector.example.mil.evil.test": false, "": false} {
+		if got := p.sendsAllowedLocked(host); got != want {
+			t.Errorf("%q: %v, want %v", host, got, want)
+		}
+	}
+}

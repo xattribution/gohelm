@@ -490,6 +490,12 @@ func (p *Page) Click(ctx context.Context, env policy.Env, ref string, double boo
 	if t, err = p.current(ctx, t); err != nil {
 		return Outcome{Text: "Not done: " + err.Error(), Summary: "Element gone", Refused: true}, nil
 	}
+	// A control inside other clickable markup (a Download button in a
+	// clickable card): the click goes to the innermost element with the
+	// name, and the checks below are that element's.
+	if in, ok := p.innerNamed(ctx, t); ok {
+		t = in
+	}
 	var info elemInfo
 	if err := p.callOn(ctx, t, elemInfoJS, &info); err != nil {
 		return Outcome{Text: "Not done: " + err.Error(), Summary: "Element gone", Refused: true}, nil
@@ -518,6 +524,61 @@ func (p *Page) Click(ctx context.Context, env policy.Env, ref string, double boo
 	return p.finish(ctx, env, a, err, verb+a.target, gen)
 }
 
+// innerNamedJS finds the one clickable element inside this one whose words
+// are this one's name, with no other such element inside it; null when
+// there's none or more than one, or the name is empty.
+const innerNamedJS = `function(name) {
+  const clean = s => (s || '').replace(/[\uE000-\uF8FF\u200B-\u200D\uFEFF]/g, '').replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, c => { const p = c.codePointAt(0); return p >= 0xF0000 ? '' : c; }).replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = clean(name);
+  if (!want) return null;
+  const sel = 'a[href],button,input[type=button],input[type=submit],input[type=image],[role=button],[role=link],[role=menuitem],[role=tab],[onclick],[download]';
+  const shown = e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const words = e => clean(e.getAttribute('aria-label') || e.innerText || e.value || e.getAttribute('title') || e.getAttribute('alt') || '');
+  let m = [...this.querySelectorAll(sel)].filter(e => shown(e) && words(e) === want);
+  m = m.filter(e => !m.some(o => o !== e && e.contains(o)));
+  return m.length === 1 ? m[0] : null;
+}`
+
+// innerNamed is the clickable element inside t that has t's name (a button
+// in a clickable card), as its own target, or false when there's none.
+func (p *Page) innerNamed(ctx context.Context, t refTarget) (refTarget, bool) {
+	if strings.TrimSpace(t.name) == "" {
+		return t, false
+	}
+	id, err := p.world(ctx, t.frame)
+	if err != nil {
+		return t, false
+	}
+	var obj struct {
+		Object struct {
+			ObjectID string `json:"objectId"`
+		} `json:"object"`
+	}
+	if err := cdp.Do(ctx, p.t, "DOM.resolveNode", map[string]any{"backendNodeId": t.backend, "executionContextId": id, "objectGroup": worldName}, &obj); err != nil {
+		return t, false
+	}
+	defer p.t.Call(context.WithoutCancel(ctx), "Runtime.releaseObject", map[string]any{"objectId": obj.Object.ObjectID})
+	var r remoteResult
+	if err := cdp.Do(ctx, p.t, "Runtime.callFunctionOn", map[string]any{"objectId": obj.Object.ObjectID, "functionDeclaration": innerNamedJS,
+		"arguments": []map[string]any{{"value": t.name}}, "returnByValue": false}, &r); err != nil || r.err() != nil || r.Result.ObjectID == "" {
+		return t, false
+	}
+	defer p.t.Call(context.WithoutCancel(ctx), "Runtime.releaseObject", map[string]any{"objectId": r.Result.ObjectID})
+	var d struct {
+		Node struct {
+			Backend int `json:"backendNodeId"`
+		} `json:"node"`
+	}
+	if err := cdp.Do(ctx, p.t, "DOM.describeNode", map[string]any{"objectId": r.Result.ObjectID}, &d); err != nil || d.Node.Backend == 0 || d.Node.Backend == t.backend {
+		return t, false
+	}
+	in, err := p.current(ctx, refTarget{backend: d.Node.Backend, frame: t.frame, gen: t.gen})
+	if err != nil || in.name == "" {
+		return t, false
+	}
+	return in, true
+}
+
 // confirmCommit asks the Critic and the user before an action that sends
 // or changes something. An approval lets what the page sends right after
 // it through.
@@ -531,7 +592,7 @@ func (p *Page) confirmCommit(ctx context.Context, env policy.Env, a action, t re
 		}
 	}
 	p.mu.Lock()
-	siteOK := p.sendOK[a.origin]
+	siteOK := p.sendsAllowedLocked(hostOf(a.origin))
 	cardSite := p.cardSites[a.origin]
 	p.mu.Unlock()
 	if siteOK || !p.rules().NeedsOK(a.class, cardSite) {
@@ -555,7 +616,7 @@ func (p *Page) confirmCommit(ctx context.Context, env policy.Env, a action, t re
 		p.mu.Lock()
 		p.approvedNext = true
 		if site {
-			p.sendOK[a.origin] = true
+			p.allowSendsLocked(hostOf(a.origin))
 		}
 		p.mu.Unlock()
 	})
@@ -1008,7 +1069,7 @@ func (p *Page) HandleDialog(ctx context.Context, env policy.Env, accept bool, te
 	}
 	if class == policy.Commit {
 		p.mu.Lock()
-		siteOK := p.sendOK[a.origin]
+		siteOK := p.sendsAllowedLocked(hostOf(a.origin))
 		p.mu.Unlock()
 		if !siteOK {
 			ask := policy.Ask{Kind: policy.KindCommit, Key: policy.MakeKey(policy.KindCommit, a.origin, "dialog", d.Message), Origin: a.origin, URL: p.URL(),

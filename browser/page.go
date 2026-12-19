@@ -53,6 +53,9 @@ type Options struct {
 	// NativeDownloads leaves downloads to the window that holds the page
 	// (the pane, which decides each one itself).
 	NativeDownloads bool
+	// OnCommit, if set, hears each new document the main frame commits:
+	// the page has moved on (after a sign-in's certificate and PIN, say).
+	OnCommit func(url string)
 }
 
 // DownloadEvent is one step of a download through the DevTools protocol.
@@ -81,7 +84,7 @@ type Page struct {
 	grants     map[string]policy.Grant
 	cardSites  map[string]bool
 	lastDoc    string          // the last page address the main frame was let open (chainGrant)
-	sendOK     map[string]bool // origins whose sends the user allowed for the session
+	sendOK     map[string]bool // sites whose sends the user allowed for the session, by host without www. (sendsAllowed)
 	tookOver   bool            // the user used the page and hasn't given it back yet
 	takeovers  int             // how many times they gave it back (the card's key)
 	filled     map[string]string
@@ -238,12 +241,16 @@ func (p *Page) listen() {
 		p.mu.Lock()
 		p.mainFrame = e.Frame.ID
 		u := e.Frame.URL + e.Frame.Fragment
-		if e.Frame.LoaderID != p.loaderID {
+		fresh := e.Frame.LoaderID != p.loaderID
+		if fresh {
 			p.loaderID = e.Frame.LoaderID
 			p.newDocumentLocked()
 		}
 		p.url = u
 		p.mu.Unlock()
+		if fresh && p.o.OnCommit != nil {
+			p.o.OnCommit(u)
+		}
 		// A page that ends up somewhere it may not be (a redirect the checks
 		// missed, a service worker, the back-forward cache) is left blank.
 		// A load that failed shows the browser's own error page, which says
@@ -676,7 +683,7 @@ func (p *Page) onRequest(raw json.RawMessage) {
 	}
 	origin := originOf(e.Request.URL)
 	p.mu.Lock()
-	siteOK := p.sendOK[originOf(p.url)] || p.sendOK[origin]
+	siteOK := p.sendsAllowedLocked(hostOf(p.url), hostOf(e.Request.URL))
 	p.mu.Unlock()
 	if !acting || sendAllowed || siteOK {
 		cont()
@@ -700,7 +707,7 @@ func (p *Page) onRequest(raw json.RawMessage) {
 			cont()
 		case err == nil && a == policy.AllowSite:
 			p.mu.Lock()
-			p.sendOK[originOf(p.url)] = true
+			p.allowSendsLocked(hostOf(p.url), hostOf(e.Request.URL))
 			p.mu.Unlock()
 			cont()
 		default:
@@ -764,6 +771,44 @@ func (p *Page) filledDigest() string {
 	}
 	sortStrings(parts)
 	return strings.Join(parts, "\x00")
+}
+
+// sendKey is the site a send approval covers: the host, less a leading
+// "www.", so www.example.mil covers api.example.mil too.
+func sendKey(host string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSuffix(host, ".")), "www.")
+}
+
+// allowSendsLocked keeps the user's "Allow on this site" for sends: each
+// host's site, with its subdomains, for the rest of the session. p.mu held.
+func (p *Page) allowSendsLocked(hosts ...string) {
+	for _, h := range hosts {
+		if k := sendKey(h); k != "" {
+			p.sendOK[k] = true
+		}
+	}
+}
+
+// sendsAllowedLocked says whether the user allowed sends on the site of
+// any of hosts, or a site they're under. p.mu held.
+func (p *Page) sendsAllowedLocked(hosts ...string) bool {
+	for _, h := range hosts {
+		k := sendKey(h)
+		for k != "" {
+			if p.sendOK[k] {
+				return true
+			}
+			i := strings.IndexByte(k, '.')
+			if i < 0 {
+				break
+			}
+			k = k[i+1:]
+			if !strings.Contains(k, ".") {
+				break // never a whole top-level domain
+			}
+		}
+	}
+	return false
 }
 
 func originOf(raw string) string {

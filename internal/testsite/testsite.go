@@ -239,6 +239,12 @@ var pages = map[string]string{
 	"/login": `<!doctype html><title>Sign in</title><p>Signing you in.</p>
 <script>setTimeout(() => { if (window.opener) window.opener.document.title = 'Signed in'; window.close(); }, 500)</script>`,
 
+	"/nested": `<!doctype html><title>Files</title>
+<div role="button" aria-label="Download" tabindex="0" onclick="document.title='card'" style="display:flex;align-items:center;gap:8px;padding:4px;width:420px">
+ <a href="#" onclick="event.stopPropagation();document.title='preview';return false" style="flex:1;display:block;height:60px">Open the preview</a>
+ <a href="#" onclick="event.stopPropagation();document.title='download';return false"><i>&#xf019;</i> Download</a>
+</div>`,
+
 	"/clickable": `<!doctype html><title>Clickable</title>
 <div style="cursor:pointer;padding:8px" onclick="document.title='div clicked'">Open details</div>`,
 }

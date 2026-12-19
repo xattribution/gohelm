@@ -73,7 +73,7 @@ type axProp struct {
 }
 
 func (n *axNode) role() string { return n.Role.str() }
-func (n *axNode) name() string { return strings.TrimSpace(n.Name.str()) }
+func (n *axNode) name() string { return strings.TrimSpace(policy.DropIcons(n.Name.str())) }
 
 func (n *axNode) prop(name string) (string, bool) {
 	for _, p := range n.Properties {

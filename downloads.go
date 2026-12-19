@@ -319,6 +319,82 @@ type Status struct {
 	Handing bool
 }
 
+// Site is one main site the browser is on: the built-in window's page, or
+// a tab of the outside browser. Never a sign-in window a page opened.
+type Site struct {
+	ID    string // "pane", or the outside browser's tab
+	URL   string
+	Where string // pane or browser
+}
+
+// Sites are the main sites the browser is on now, the window's first.
+func (s *Session) Sites() []Site {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Site
+	if s.pPage != nil && s.pane != nil {
+		select {
+		case <-s.pane.Done():
+		default:
+			out = append(out, Site{ID: "pane", URL: s.pPage.URL(), Where: "pane"})
+		}
+	}
+	if s.ext != nil {
+		for _, t := range s.tabs {
+			out = append(out, Site{ID: t.id, URL: t.page.URL(), Where: "browser"})
+		}
+	}
+	return out
+}
+
+// CloseSite closes one site from Sites: the built-in window, or one tab of
+// the outside browser (the browser itself with its last tab). False when
+// it isn't open.
+func (s *Session) CloseSite(id string) bool {
+	if id == "pane" {
+		s.mu.Lock()
+		open := s.pPage != nil
+		s.mu.Unlock()
+		if open {
+			s.CloseBrowser("pane")
+		}
+		return open
+	}
+	s.mu.Lock()
+	b := s.ext
+	var found *tab
+	var keep []*tab
+	for _, t := range s.tabs {
+		if t.id == id {
+			found = t
+			continue
+		}
+		keep = append(keep, t)
+	}
+	if found != nil {
+		s.tabs = keep
+		if s.cur == found {
+			s.cur = nil
+			if len(keep) > 0 {
+				s.cur = keep[len(keep)-1]
+			}
+		}
+	}
+	last := found != nil && len(keep) == 0
+	s.mu.Unlock()
+	if found == nil || b == nil {
+		return false
+	}
+	if last {
+		found.page.Close()
+		s.CloseBrowser("browser")
+		return true
+	}
+	found.page.Close()
+	b.ClosePage(context.Background(), id)
+	return true
+}
+
 // Status says how the browser stands.
 func (s *Session) Status() Status {
 	s.mu.Lock()

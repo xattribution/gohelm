@@ -231,6 +231,7 @@ func (s *Session) bopts(pane bool) browser.Options {
 	o := browser.Options{Rules: s.Rules(), LiveRules: s.Rules, Consent: s.cfg.Consent, MaxChars: s.cfg.MaxChars, ReadChars: s.cfg.ReadChars, AgentName: s.cfg.AgentName, UserHas: s.userHas}
 	if pane {
 		o.NativeDownloads = true // the pane's own handler decides (paneDownload)
+		o.OnCommit = s.afterCommit
 	} else if s.cfg.DownloadDir != "" && len(s.cfg.Downloads) > 0 {
 		o.DownloadDir = s.cfg.DownloadDir
 		o.OnDownload = s.pageDownload
@@ -410,6 +411,26 @@ func (s *Session) certificateOK(host string, port int) bool {
 	// so a hidden window comes up for them.
 	s.upForCertificate()
 	return true
+}
+
+// afterCommit hides a window that came up for a certificate as soon as
+// the page commits a new document: the certificate and the PIN are in and
+// the sign-in has moved on, so nobody is left looking at a window they
+// might close or click in. Not while the user has the browser, and not for
+// a window the host shows.
+func (s *Session) afterCommit(string) {
+	if !s.cfg.PaneHidden {
+		return
+	}
+	s.mu.Lock()
+	up := s.certUp && !s.handing
+	if up {
+		s.certUp = false
+	}
+	s.mu.Unlock()
+	if up {
+		s.hideIfHidden()
+	}
 }
 
 // upForCertificate brings a hidden window up for the certificate picker
